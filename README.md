@@ -11,6 +11,26 @@ npm run dev      # build renderer lalu jalankan Electron
 npm test         # unit test (node --test)
 ```
 
+## Verifikasi e2e
+
+```powershell
+npm run e2e              # build renderer + semua suite pada Electron pengembangan
+npm run e2e:packaged     # suite yang sama pada release/win-unpacked
+npm run e2e -- --suite phase1,playback
+npm run e2e -- --suite library --music "D:\Musik"
+```
+
+Suite memakai `--user-data-dir` dan folder musik sementara di `%TEMP%`, jadi
+library asli tidak disentuh. Folder uji tetap disimpan dengan `--keep`.
+
+| Suite | Isi |
+|---|---|
+| `phase1` | dialog nama, rename, refresh folder, watcher, `lm://`, mediaScope |
+| `fase25` | validasi nama, fokus & kontras dialog, playlist folder yang dihapus (termasuk restart) |
+| `edge` | komposisi IME dan nama di atas 60 karakter |
+| `playback` | pindai → putar → `<audio>` benar-benar berjalan |
+| `library` | opsional (`--music`): pindai folder asli, cek cover |
+
 ## Build
 
 ```powershell
@@ -66,5 +86,5 @@ saat aplikasi di-uninstall atau dipasang ulang.
 
 - `src/` — renderer React (UI, state, pemutar audio)
 - `electron/` — main process, preload, helper yang bisa diuji terpisah
-- `tests/` — unit test (`*.test.mjs`) dan skrip verifikasi manual
+- `tests/` — unit test (`*.test.mjs`) dan `tests/e2e/` (suite CDP)
 - `scripts/` — alat bantu build (pembuat sertifikat)
