@@ -106,9 +106,22 @@ let playlists = [];
 protocol.registerSchemesAsPrivileged([
   {
     scheme: 'lm',
-    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true }
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      /* Chromium baru menegakkan CORS untuk skema kustom: tanpa ini fetch()
+       * dari renderer gagal "Failed to fetch" walau <audio>/<img> tetap jalan. */
+      corsEnabled: true,
+      stream: true,
+      bypassCSP: true
+    }
   }
 ]);
+
+/* Header untuk semua respons lm://. Origin pemanggil hanya bisa renderer
+ * aplikasi ini (navigasi luar diblokir, skema tidak dikenal browser lain). */
+const MEDIA_HEADERS = { 'Access-Control-Allow-Origin': '*' };
 
 function encodePath(p) {
   return encodeURIComponent(p);
@@ -136,7 +149,7 @@ async function handleMedia(request) {
   try {
     const url = new URL(request.url);
     const encoded = url.searchParams.get('p');
-    if (!encoded) return new Response('missing path', { status: 400 });
+    if (!encoded) return new Response('missing path', { status: 400, headers: MEDIA_HEADERS });
     /* searchParams.get() sudah men-decode sekali. Jangan di-decode lagi:
      * nama file berisi "%41" akan berubah jadi "A" dan gagal dibuka. */
     const filePath = encoded;
@@ -144,16 +157,16 @@ async function handleMedia(request) {
     /* Tanpa batas ini, renderer (atau halaman apa pun yang berhasil dimuat di
      * jendela) bisa membaca file sembarang di disk lewat lm://. */
     if (!isAllowedMediaPath(filePath, { roots: libraryRoots(), userData: app.getPath('userData') })) {
-      return new Response('forbidden', { status: 403 });
+      return new Response('forbidden', { status: 403, headers: MEDIA_HEADERS });
     }
 
     let stat;
     try {
       stat = await fsp.stat(filePath);
     } catch {
-      return new Response('not found', { status: 404 });
+      return new Response('not found', { status: 404, headers: MEDIA_HEADERS });
     }
-    if (!stat.isFile()) return new Response('not a file', { status: 404 });
+    if (!stat.isFile()) return new Response('not a file', { status: 404, headers: MEDIA_HEADERS });
 
     const total = stat.size;
     const type = mimeFor(path.extname(filePath));
@@ -168,13 +181,14 @@ async function handleMedia(request) {
       if (start > end) {
         return new Response(null, {
           status: 416,
-          headers: { 'Content-Range': `bytes */${total}` }
+          headers: { ...MEDIA_HEADERS, 'Content-Range': `bytes */${total}` }
         });
       }
       const nodeStream = fs.createReadStream(filePath, { start, end });
       return new Response(Readable.toWeb(nodeStream), {
         status: 206,
         headers: {
+          ...MEDIA_HEADERS,
           'Content-Type': type,
           'Content-Length': String(end - start + 1),
           'Content-Range': `bytes ${start}-${end}/${total}`,
@@ -188,6 +202,7 @@ async function handleMedia(request) {
     return new Response(Readable.toWeb(nodeStream), {
       status: 200,
       headers: {
+        ...MEDIA_HEADERS,
         'Content-Type': type,
         'Content-Length': String(total),
         'Accept-Ranges': 'bytes',
@@ -451,7 +466,9 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      /* Preload hanya memakai contextBridge/ipcRenderer, jadi renderer bisa
+       * dikurung penuh di sandbox Chromium. */
+      sandbox: true,
       spellcheck: false
     }
   });
@@ -482,10 +499,13 @@ function createWindow() {
     }
   });
 
-  /* Tolak semua permintaan izin (kamera, mikrofon, lokasi, notifikasi, ...). */
+  /* Tolak semua permintaan izin (kamera, mikrofon, lokasi, notifikasi, ...).
+   * Dua handler: "check" dipakai untuk API yang bertanya lebih dulu tanpa
+   * memunculkan prompt. */
   mainWindow.webContents.session.setPermissionRequestHandler((_wc, _permission, callback) => {
     callback(false);
   });
+  mainWindow.webContents.session.setPermissionCheckHandler(() => false);
 
   mainWindow.on('close', (event) => {
     if (!appIsQuitting) {
@@ -835,6 +855,8 @@ ipcMain.handle('lyrics:for', async (_e, audioPath) => {
   return { ok: false, error: 'Lirik tidak ditemukan', text: '', file: '' };
 });
 
+/* Versi + lokasi data; dipakai juga oleh skrip verifikasi untuk memeriksa
+ * berkas state/library yang seharusnya ditulis aplikasi. */
 ipcMain.handle('app:info', async () => ({
   version: app.getVersion(),
   userData: app.getPath('userData')

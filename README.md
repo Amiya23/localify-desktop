@@ -43,11 +43,16 @@ diabaikan git.
 
 ## Catatan teknis
 
+- Runtime Electron 45.5.0 (Windows 10 ke atas). Renderer berjalan di sandbox
+  Chromium dengan `contextIsolation`, `nodeIntegration` mati, dan semua
+  permintaan izin (kamera, mikrofon, lokasi, notifikasi) ditolak.
 - Paket dibungkus `app.asar` (5,7 MB); `devDependencies` tidak ikut ke dalamnya.
 - Metadata lagu dibaca `music-metadata` 11.16.1. Dependensi produksi bersih dari
   advisory (`npm audit --omit=dev` → 0).
 - Advisory yang tersisa hanya di rantai `devDependencies` (electron-builder →
-  node-gyp/tar) dan tidak ikut ke installer.
+  node-gyp/tar, total 8) dan tidak ikut ke installer.
+- Skema `lm://` memakai `corsEnabled` + header `Access-Control-Allow-Origin`
+  karena Chromium baru menolak `fetch()` lintas skema tanpa CORS eksplisit.
 - Uninstaller menghapus folder instalasi sampai bersih lewat hook
   `build/installer.nsh` (folder tidak boleh menjadi cwd proses uninstaller).
 
