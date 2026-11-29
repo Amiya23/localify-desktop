@@ -1,12 +1,4 @@
-import React, { useMemo, useState } from 'react';
-import {
-  IconPlay,
-  IconPause,
-  IconHeart,
-  IconMore,
-  IconMusic,
-  IconShuffle
-} from './Icons.jsx';
+import { IconPlay, IconHeart, IconMore, IconMusic } from './Icons.jsx';
 import { fmtTime } from './Player.jsx';
 
 function TrackArt({ track, size }) {

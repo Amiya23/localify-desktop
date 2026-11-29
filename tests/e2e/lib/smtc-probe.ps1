@@ -1,5 +1,5 @@
 # Probe SMTC: laporkan posisi/durasi/artwork sesi Localify sebagai JSON satu baris.
-# Dipakai tests/verify-smtc.cjs. Keluaran: {"ada":true,"pos":..,"dur":..,"art":..,"judul":".."}
+# Dipakai tests/e2e/suites/smtc.cjs. Keluaran: {"ada":true,"pos":..,"dur":..,"art":..,"judul":".."}
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 
 [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime] | Out-Null

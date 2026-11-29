@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect, useCallback } from 'react';
+import { useRef, useState, useEffect, useCallback } from 'react';
 
 export function fmtTime(sec) {
   if (!sec || !isFinite(sec) || sec < 0) return '0:00';

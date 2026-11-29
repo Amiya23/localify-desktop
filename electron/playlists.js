@@ -42,12 +42,6 @@ function addTracksToPlaylist(playlist, paths) {
   return { ...playlist, paths: next };
 }
 
-function removeTrackFromPlaylist(playlist, path) {
-  const key = String(path || '').toLowerCase();
-  const current = Array.isArray(playlist && playlist.paths) ? playlist.paths : [];
-  return { ...playlist, paths: current.filter((p) => String(p).toLowerCase() !== key) };
-}
-
 /** Ubah path tersimpan jadi id track nyata, lewati yang filenya sudah tidak ada. */
 function playlistTrackIds(playlist, byPath) {
   const map = byPath instanceof Map ? byPath : new Map(Object.entries(byPath || {}));
@@ -66,7 +60,6 @@ function removePlaylist(list, id) {
 module.exports = {
   createPlaylist,
   addTracksToPlaylist,
-  removeTrackFromPlaylist,
   playlistTrackIds,
   removePlaylist
 };

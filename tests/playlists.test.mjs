@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import {
   createPlaylist,
   addTracksToPlaylist,
-  removeTrackFromPlaylist,
   playlistTrackIds,
   removePlaylist
 } from '../electron/playlists.js';
@@ -33,11 +32,6 @@ test('addTracksToPlaylist ignores empty input', () => {
   const p = createPlaylist('Mix', []);
   assert.deepEqual(addTracksToPlaylist(p, []).paths, []);
   assert.deepEqual(addTracksToPlaylist(p, null).paths, []);
-});
-
-test('removeTrackFromPlaylist drops only the requested path', () => {
-  const p = { ...createPlaylist('Mix', []), paths: ['E:\\a.mp3', 'E:\\b.mp3'] };
-  assert.deepEqual(removeTrackFromPlaylist(p, 'E:\\a.mp3').paths, ['E:\\b.mp3']);
 });
 
 test('playlistTrackIds maps paths to track ids through the library', () => {

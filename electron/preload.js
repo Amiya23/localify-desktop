@@ -4,7 +4,6 @@ contextBridge.exposeInMainWorld('api', {
   pickFolder: () => ipcRenderer.invoke('dialog:pickFolder'),
   scanLibrary: (root, name) => ipcRenderer.invoke('library:scan', root, name),
   loadLibrary: () => ipcRenderer.invoke('library:load'),
-  listSources: () => ipcRenderer.invoke('library:sources'),
   removeSource: (id) => ipcRenderer.invoke('library:removeSource', id),
   renameSource: (id, name) => ipcRenderer.invoke('library:renameSource', id, name),
 
@@ -13,7 +12,6 @@ contextBridge.exposeInMainWorld('api', {
   renamePlaylist: (id, name) => ipcRenderer.invoke('playlist:rename', id, name),
   deletePlaylist: (id) => ipcRenderer.invoke('playlist:delete', id),
   addToPlaylist: (id, paths) => ipcRenderer.invoke('playlist:addTracks', id, paths),
-  removeFromPlaylist: (id, path) => ipcRenderer.invoke('playlist:removeTrack', id, path),
   playlistTracks: (id) => ipcRenderer.invoke('playlist:tracks', id),
   lyricsFor: (path) => ipcRenderer.invoke('lyrics:for', path),
   onScanProgress: (cb) => {
@@ -31,11 +29,11 @@ contextBridge.exposeInMainWorld('api', {
   patchState: (patch) => ipcRenderer.invoke('state:patch', patch),
   mediaUrl: (filePath) => ipcRenderer.invoke('media:url', filePath),
   showItem: (filePath) => ipcRenderer.invoke('shell:showItem', filePath),
+  /* Dipakai tests/e2e untuk memastikan userData yang dipakai memang folder uji. */
   appInfo: () => ipcRenderer.invoke('app:info'),
   minimize: () => ipcRenderer.send('window:minimize'),
   toggleMaximize: () => ipcRenderer.send('window:toggleMaximize'),
   close: () => ipcRenderer.send('window:close'),
-  quit: () => ipcRenderer.send('app:quit'),
   reportPlaybackState: (state) => ipcRenderer.send('tray:playback-state', state),
   onTrayCommand: (cb) => {
     const handler = (_e, command) => cb(command);

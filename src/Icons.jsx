@@ -1,5 +1,3 @@
-import React from 'react';
-
 const S = ({ children, size = 20, ...rest }) => (
   <svg
     width={size}
@@ -187,12 +185,6 @@ export const IconClock = (p) => (
 export const IconChevronLeft = (p) => (
   <S {...p}>
     <path d="m15 5-7 7 7 7" />
-  </S>
-);
-
-export const IconChevronRight = (p) => (
-  <S {...p}>
-    <path d="m9 5 7 7-7 7" />
   </S>
 );
 

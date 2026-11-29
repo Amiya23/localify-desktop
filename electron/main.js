@@ -3,7 +3,6 @@ const {
   BrowserWindow,
   ipcMain,
   protocol,
-  net,
   dialog,
   shell,
   Menu,
@@ -75,7 +74,6 @@ const {
 const {
   createPlaylist,
   addTracksToPlaylist,
-  removeTrackFromPlaylist,
   playlistTrackIds,
   removePlaylist
 } = require('./playlists');
@@ -563,20 +561,15 @@ function pasangThumbar() {
   return hasil;
 }
 
-ipcMain.on('tray:command', (_event, command) => {
-  if (command === 'toggle-playback' || command === 'next-track') sendTrayCommand(command);
-});
 ipcMain.on('window:close', () => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
 });
-ipcMain.on('window:show', () => restoreMainWindow());
 ipcMain.on('window:minimize', () => mainWindow && mainWindow.minimize());
 ipcMain.on('window:toggleMaximize', () => {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMaximized()) mainWindow.unmaximize();
   else mainWindow.maximize();
 });
-ipcMain.on('app:quit', () => app.quit());
 
 app.on('before-quit', () => {
   appIsQuitting = true;
@@ -726,12 +719,6 @@ ipcMain.handle('playlist:addTracks', async (_e, id, paths) => {
   return { ok: true, playlists: publicPlaylists() };
 });
 
-ipcMain.handle('playlist:removeTrack', async (_e, id, path) => {
-  playlists = playlists.map((p) => (p.id === id ? removeTrackFromPlaylist(p, path) : p));
-  await saveCache(sources);
-  return { ok: true, playlists: publicPlaylists() };
-});
-
 /** Isi playlist manual sebagai daftar track lengkap (untuk renderer). */
 ipcMain.handle('playlist:tracks', async (_e, id) => {
   const target = playlists.find((p) => p.id === id);
@@ -764,12 +751,6 @@ ipcMain.handle('library:scan', async (_e, root, name) => {
     scanInFlight = false;
   }
 });
-
-ipcMain.handle('library:sources', async () => ({
-  ok: true,
-  sources: publicSources(),
-  tracks: flattenTracks(sources)
-}));
 
 /* Muat cache dari disk sekali saat renderer siap (tanpa memindai ulang).
    `hasCache` membedakan "belum pernah pakai app ini" (boleh migrasi folder

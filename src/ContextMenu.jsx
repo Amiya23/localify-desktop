@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import { useEffect, useRef } from 'react';
 
 /**
  * Menu klik-kanan sederhana. Menutup diri saat klik di luar, Escape,

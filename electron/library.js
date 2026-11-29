@@ -162,7 +162,6 @@ function hydrateCache(cache) {
 }
 
 module.exports = {
-  CACHE_VERSION,
   deriveName,
   uniqueName,
   sourceIdFor,

@@ -18,7 +18,8 @@ const SUITES = {
   fase25: () => require('./suites/fase25.cjs'),
   edge: () => require('./suites/edge.cjs'),
   playback: () => require('./suites/playback.cjs'),
-  library: () => require('./suites/library.cjs')
+  library: () => require('./suites/library.cjs'),
+  smtc: () => require('./suites/smtc.cjs')
 };
 
 function bacaArgumen(argv) {

@@ -14,8 +14,8 @@ npm test         # unit test (node --test)
 ## Verifikasi e2e
 
 ```powershell
-npm run e2e              # build renderer + semua suite pada Electron pengembangan
-npm run e2e:packaged     # suite yang sama pada release/win-unpacked
+npm run e2e              # build renderer + suite default pada Electron pengembangan
+npm run e2e:packaged     # suite default pada release/win-unpacked
 npm run e2e -- --suite phase1,playback
 npm run e2e -- --suite library --music "D:\Musik"
 ```
@@ -30,6 +30,10 @@ library asli tidak disentuh. Folder uji tetap disimpan dengan `--keep`.
 | `edge` | komposisi IME dan nama di atas 60 karakter |
 | `playback` | pindai → putar → `<audio>` benar-benar berjalan |
 | `library` | opsional (`--music`): pindai folder asli, cek cover |
+| `smtc` | opsional (`--suite smtc`): overlay media Windows — posisi, durasi, artwork |
+
+`library` dan `smtc` tidak ikut suite default karena butuh folder musik asli /
+Windows Runtime. `smtc` memakai PowerShell (`tests/e2e/lib/smtc-probe.ps1`).
 
 ## Build
 
@@ -87,4 +91,4 @@ saat aplikasi di-uninstall atau dipasang ulang.
 - `src/` — renderer React (UI, state, pemutar audio)
 - `electron/` — main process, preload, helper yang bisa diuji terpisah
 - `tests/` — unit test (`*.test.mjs`) dan `tests/e2e/` (suite CDP)
-- `scripts/` — alat bantu build (pembuat sertifikat)
+- `scripts/` — alat bantu build (sertifikat, ikon thumbar)
