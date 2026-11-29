@@ -10,6 +10,12 @@ release/
 npm-debug.log*
 *.tmp
 
+# sertifikat & kunci signing (jangan pernah masuk repo)
+signing/
+*.pfx
+*.cer
+*.pvk
+
 # sampah OS / editor
 Thumbs.db
 desktop.ini

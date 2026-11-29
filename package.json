@@ -7,13 +7,17 @@
   "license": "MIT",
   "scripts": {
     "test": "node --test \"tests/*.test.mjs\"",
+    "cert": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-signing-cert.ps1",
     "build:renderer": "vite build",
     "start": "vite build && electron .",
     "dev": "vite build && electron .",
-    "dist": "vite build && electron-builder --win portable"
+    "pack": "npm run build:renderer && electron-builder --win --dir",
+    "dist": "npm run build:renderer && electron-builder --win",
+    "dist:installer": "npm run build:renderer && electron-builder --win nsis",
+    "dist:portable": "npm run build:renderer && electron-builder --win portable"
   },
   "dependencies": {
-    "music-metadata": "^10.9.1",
+    "music-metadata": "^11.16.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
@@ -27,7 +31,8 @@
   "build": {
     "appId": "com.amiya.localify.desktop",
     "productName": "Localify",
-    "asar": false,
+    "asar": true,
+    "copyright": "Copyright (c) 2026 Dhiandra Pradika",
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -46,6 +51,12 @@
     "win": {
       "target": [
         {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
           "target": "portable",
           "arch": [
             "x64"
@@ -53,8 +64,20 @@
         }
       ],
       "icon": "build/icon.ico",
-      "signAndEditExecutable": false,
-      "verifyUpdateCodeSignature": false
+      "signAndEditExecutable": true
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Localify",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "artifactName": "Localify-Setup-${version}.exe",
+      "deleteAppDataOnUninstall": false,
+      "runAfterFinish": true
     },
     "portable": {
       "artifactName": "Localify-Portable-${version}.exe"
