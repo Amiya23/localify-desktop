@@ -1,0 +1,8 @@
+* text=auto
+
+# biner: jangan dinormalisasi
+*.png binary
+*.ico binary
+*.jpg binary
+*.wav binary
+*.mp3 binary
