@@ -79,6 +79,9 @@ diabaikan git.
   karena Chromium baru menolak `fetch()` lintas skema tanpa CORS eksplisit.
 - Uninstaller menghapus folder instalasi sampai bersih lewat hook
   `build/installer.nsh` (folder tidak boleh menjadi cwd proses uninstaller).
+- Tombol taskbar (sebelumnya / putar-jeda / berikutnya) hanya dipasang setelah
+  window benar-benar tampil; memasangnya saat window tersembunyi membuat
+  Windows mengabaikannya tanpa error.
 
 ## Data pengguna
 

@@ -148,3 +148,67 @@ test('updateThumbar menolak dengan jelas kalau berkas ikon hilang', () => {
   assert.strictEqual(r.ok, false);
   assert.match(r.alasan, /ikon hilang/i);
 });
+
+test('updateThumbar TIDAK memasang tombol saat window belum tampil', () => {
+  /* Regresi: memasang toolbar saat window masih tersembunyi membuat Windows
+     mengabaikannya, tetapi Electron menandai "sudah dipasang" sehingga semua
+     pembaruan berikutnya tidak pernah muncul di preview taskbar. */
+  let dipanggil = 0;
+  const palsu = {
+    isDestroyed: () => false,
+    isVisible: () => false,
+    isMinimized: () => false,
+    webContents: { isDestroyed: () => false, send() {} },
+    setThumbarButtons: () => {
+      dipanggil++;
+      return true;
+    }
+  };
+  const r = updateThumbar(palsu, IKON, { isPlaying: false });
+  assert.strictEqual(r.ok, false);
+  assert.match(r.alasan, /belum tampil/i);
+  assert.strictEqual(dipanggil, 0, 'setThumbarButtons tidak boleh dipanggil');
+});
+
+test('updateThumbar menolak ikon yang gagal dimuat (NativeImage kosong)', () => {
+  let dipanggil = 0;
+  const palsu = {
+    isDestroyed: () => false,
+    isVisible: () => true,
+    isMinimized: () => false,
+    webContents: { isDestroyed: () => false, send() {} },
+    setThumbarButtons: () => {
+      dipanggil++;
+      return true;
+    }
+  };
+  const r = updateThumbar(palsu, IKON, { isPlaying: false }, null, () => ({
+    isEmpty: () => true
+  }));
+  assert.strictEqual(r.ok, false);
+  assert.match(r.alasan, /tidak terbaca/i);
+  assert.strictEqual(dipanggil, 0);
+});
+
+test('buildThumbarButtons memakai pemuat ikon (NativeImage di produksi)', () => {
+  const dimuat = [];
+  const tombol = buildThumbarButtons(IKON, { isPlaying: true }, null, (file) => {
+    dimuat.push(file);
+    return { file };
+  });
+  assert.strictEqual(dimuat.length, 3);
+  assert.deepStrictEqual(
+    tombol.map((t) => path.basename(t.icon.file)),
+    ['prev.png', 'pause.png', 'next.png']
+  );
+});
+
+test('main.js memasang ulang thumbar setelah window tampil', () => {
+  const main = fs.readFileSync(MAIN, 'utf8');
+  assert.match(main, /mainWindow\.once\('ready-to-show',\s*\(\)\s*=>\s*\{[\s\S]{0,160}pasangThumbar\(\)/);
+  assert.match(main, /mainWindow\.on\('show',\s*\(\)\s*=>\s*pasangThumbar\(\)\)/);
+  assert.match(main, /nativeImage\.createFromPath/);
+  /* Bug lama: updateThumbar mengembalikan objek {ok}, bukan boolean. */
+  assert.match(main, /if \(!hasil\.ok &&/);
+  assert.doesNotMatch(main, /hasil === false/);
+});

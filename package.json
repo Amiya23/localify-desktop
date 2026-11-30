@@ -1,6 +1,6 @@
 {
   "name": "localify-desktop",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Localify Desktop — a fast local music player",
   "main": "electron/main.js",
   "author": "Dhiandra Pradika",

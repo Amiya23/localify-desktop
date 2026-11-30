@@ -21,27 +21,30 @@ function makeThumbarActions(send) {
 
 /**
  * Susun 3 tombol thumbar. Pola argumen sama dengan trayMenu.js:
- * (dirIkon, playback, aksi?) — aksi opsional, default kirim 'tray:command'.
+ * (dirIkon, playback, aksi?, muatIkon?) — aksi dan pemuat ikon opsional.
+ * `muatIkon` dipakai produksi untuk mengubah path menjadi NativeImage;
+ * default-nya mengembalikan path apa adanya supaya modul tetap bisa diuji.
  */
-function buildThumbarButtons(dirIkon, playback, aksi) {
+function buildThumbarButtons(dirIkon, playback, aksi, muatIkon) {
   const p = playback || {};
   const acts = aksi || makeThumbarActions(() => {});
+  const ikon = typeof muatIkon === 'function' ? muatIkon : (file) => file;
   /* CATATAN: jangan pakai flags 'nodelay' — Electron tidak mengenalnya dan
      satu flag asing membuat setThumbarButtons mengembalikan false. */
   return [
     {
       tooltip: 'Sebelumnya',
-      icon: path.join(dirIkon, 'prev.png'),
+      icon: ikon(path.join(dirIkon, 'prev.png')),
       click: acts.prev
     },
     {
       tooltip: p.isPlaying ? 'Jeda' : 'Putar',
-      icon: path.join(dirIkon, p.isPlaying ? 'pause.png' : 'play.png'),
+      icon: ikon(path.join(dirIkon, p.isPlaying ? 'pause.png' : 'play.png')),
       click: acts.toggle
     },
     {
       tooltip: 'Berikutnya',
-      icon: path.join(dirIkon, 'next.png'),
+      icon: ikon(path.join(dirIkon, 'next.png')),
       click: acts.next
     }
   ];
@@ -54,10 +57,17 @@ function buildThumbarButtons(dirIkon, playback, aksi) {
  *
  * Mengembalikan { ok, alasan } supaya pemanggil bisa mencatat penyebabnya.
  */
-function updateThumbar(win, dirIkon, playback, catat) {
+function updateThumbar(win, dirIkon, playback, catat, muatIkon) {
   const log = typeof catat === 'function' ? catat : () => {};
   if (!win || typeof win.isDestroyed !== 'function' || win.isDestroyed()) {
     return { ok: false, alasan: 'window sudah dimusnahkan' };
+  }
+  /* Windows hanya menerima toolbar untuk window yang punya tombol taskbar.
+     Menambahkannya saat window masih tersembunyi membuat Electron menandai
+     "sudah ditambahkan" padahal Windows mengabaikannya, dan semua pembaruan
+     berikutnya jadi tidak terlihat. */
+  if (typeof win.isVisible === 'function' && !win.isVisible()) {
+    return { ok: false, alasan: 'window belum tampil' };
   }
   if (win.isMinimized && win.isMinimized()) {
     return { ok: false, alasan: 'window sedang minimized' };
@@ -70,10 +80,17 @@ function updateThumbar(win, dirIkon, playback, catat) {
     if (win.webContents && !win.webContents.isDestroyed()) {
       win.webContents.send('tray:command', c);
     }
-  }));
+  }), muatIkon);
 
-  /* Periksa dulu: apakah berkas ikon benar-benar ada dan terbaca? */
+  /* Periksa dulu: apakah ikon benar-benar ada dan terbaca? */
   for (const t of tombol) {
+    if (t.icon && typeof t.icon.isEmpty === 'function') {
+      if (t.icon.isEmpty()) {
+        log('ikon kosong / tidak terbaca');
+        return { ok: false, alasan: 'ikon tidak terbaca' };
+      }
+      continue;
+    }
     try {
       const st = fs.statSync(t.icon);
       if (st.size < 32) log(`ikon terlalu kecil: ${t.icon} (${st.size} byte)`);

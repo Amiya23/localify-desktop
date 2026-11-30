@@ -3,6 +3,7 @@ const {
   BrowserWindow,
   ipcMain,
   protocol,
+  nativeImage,
   dialog,
   shell,
   Menu,
@@ -475,7 +476,13 @@ function createWindow() {
 
   mainWindow.once('ready-to-show', () => {
     mainWindow.show();
+    /* Toolbar baru bisa dipasang setelah window punya tombol taskbar. */
+    pasangThumbar();
   });
+
+  /* Setelah hide (tutup ke tray) Electron membuang status toolbar; pasang lagi
+     setiap kali window tampil kembali. */
+  mainWindow.on('show', () => pasangThumbar());
 
   mainWindow.on('maximize', () => mainWindow.webContents.send('window:state', { maximized: true }));
   mainWindow.on('unmaximize', () => mainWindow.webContents.send('window:state', { maximized: false }));
@@ -547,14 +554,20 @@ function pasangThumbar() {
   const hasil = updateThumbar(
     mainWindow,
     path.join(__dirname, '..', 'build', 'thumbar'),
-    trayPlayback
+    trayPlayback,
+    null,
+    (file) => nativeImage.createFromPath(file)
   );
-  if (hasil === false && !pasangThumbar.sudahLapor) {
+  const lewati =
+    !hasil.ok &&
+    (hasil.alasan === 'window belum tampil' || hasil.alasan === 'window sedang minimized');
+  if (hasil.ok) pasangThumbar.sudahLapor = false;
+  if (!hasil.ok && !lewati && !pasangThumbar.sudahLapor) {
     pasangThumbar.sudahLapor = true;
     try {
       fs.appendFileSync(
         path.join(app.getPath('userData'), 'thumbar.log'),
-        `${new Date().toISOString()} setThumbarButtons gagal (false)\n`
+        `${new Date().toISOString()} thumbar gagal: ${hasil.alasan}\n`
       );
     } catch { /* abaikan */ }
   }
