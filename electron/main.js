@@ -30,14 +30,18 @@ const {
 const {
   createPlaylist,
   addTracksToPlaylist,
+  removeTracksFromPlaylist,
+  movePlaylistTrack,
+  remapPlaylistPaths,
   playlistTrackIds,
   removePlaylist
 } = require('./playlists');
+const { matchMovedTracks, idMapOf, pathMapOf, remapStateIds } = require('./relink');
 const { mergeState } = require('./stateMerge');
 const { lrcCandidates } = require('./lrc');
 const { isInsideAnyRoot, pathKey } = require('./mediaScope');
 const { createMediaHandler, mediaUrlFor } = require('./mediaProtocol');
-const { scanFolder, pruneCovers } = require('./scanner');
+const { scanFolder, pruneCovers, trackIdFor } = require('./scanner');
 const { createFolderWatcher } = require('./watcher');
 const { createJsonStore } = require('./jsonStore');
 const { APP_SCHEME, APP_URL, createAppHandler } = require('./appProtocol');
@@ -105,6 +109,8 @@ let libraryLoaded = false;
 
 /** Folder yang dipilih user lewat dialog (pathKey) — syarat sebelum dipindai. */
 const approvedRoots = new Set();
+/** Snapshot pengeluaran lagu terakhir dari playlist manual (untuk "Batalkan"). */
+let lastRemoval = null;
 
 function sendToRenderer(channel, payload) {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -227,6 +233,8 @@ function publicSources() {
       name: s.name,
       path: s.path,
       addedAt: s.addedAt,
+      /* Folder dipindah/dihapus di luar aplikasi: tawarkan "Cari lokasi baru". */
+      missing: !fs.existsSync(s.path),
       count: stats.count,
       totalSeconds: stats.totalSeconds
     };
@@ -321,10 +329,75 @@ async function scanIntoSource(root, name, seq) {
   const target = sources.find((s) => s.id === applied.source.id);
   if (target) target.tracks = tracks;
 
+  /* File yang di-rename / dipindah antar subfolder mendapat id baru. */
+  const moved = await relinkMoved(existing ? existing.tracks : [], tracks);
+
   await saveCache();
   watcher.watch(root);
   schedulePrune();
-  return applied.source;
+  return { source: applied.source, moved };
+}
+
+/**
+ * Sambungkan lagu lama ke lagu baru: playlist manual (di sini) dan
+ * favorit/antrian di state.json. Renderer juga menerima peta yang sama untuk
+ * memperbarui state di memorinya.
+ * @returns {Promise<Record<string,string>>} id lama -> id baru
+ */
+async function relinkMoved(oldTracks, newTracks, roots) {
+  const matches = matchMovedTracks(oldTracks, newTracks, roots);
+  if (!matches.size) return {};
+  const pathMap = pathMapOf(oldTracks, matches);
+  playlists = playlists.map((p) => remapPlaylistPaths(p, pathMap));
+  const idMap = idMapOf(matches);
+  try {
+    await stateStore.update((current) => remapStateIds(current, idMap));
+  } catch (err) {
+    logError(`gagal memperbarui favorit setelah lagu dipindah: ${err && err.message}`);
+  }
+  return idMap;
+}
+
+/**
+ * Folder playlist dipindah ke lokasi lain: pindai lokasi baru, pertahankan
+ * nama dan urutan playlist-nya, lalu sambungkan lagu lama ke lagu baru
+ * lewat path relatif. Metadata yang tidak berubah diambil dari cache.
+ */
+async function relocateIntoSource(sourceId, newRoot) {
+  const old = sources.find((s) => s.id === sourceId);
+  if (!old) throw new Error('Playlist tidak ditemukan');
+  const newId = sourceIdFor(newRoot);
+  if (newId !== old.id && sources.some((s) => s.id === newId)) {
+    throw new Error('Folder itu sudah ada di library');
+  }
+
+  const oldTracks = Array.isArray(old.tracks) ? old.tracks : [];
+  const cached = {};
+  for (const t of oldTracks) {
+    const rel = path.relative(old.path, t.path);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+    const moved = path.join(newRoot, rel);
+    cached[moved] = { ...t, id: trackIdFor(moved), path: moved, fileName: path.basename(moved) };
+  }
+
+  const { tracks } = await scanFolder(newRoot, {
+    coverDir: COVER_CACHE,
+    cached,
+    onProgress: (p) => sendToRenderer('library:progress', p)
+  });
+
+  if (!sources.some((s) => s.id === sourceId)) throw new Error('Playlist dihapus saat sedang dipindai');
+
+  const moved = await relinkMoved(oldTracks, tracks, { oldRoot: old.path, newRoot });
+  const replacement = { ...old, id: newId, path: newRoot, tracks };
+  sources = sources.map((s) => (s.id === sourceId ? replacement : s));
+
+  watcher.unwatch(old.path);
+  approvedRoots.delete(pathKey(old.path));
+  await saveCache();
+  watcher.watch(newRoot);
+  schedulePrune();
+  return { source: replacement, moved };
 }
 
 /**
@@ -578,11 +651,12 @@ ipcMain.handle('library:scan', async (_e, root, name) => {
   }
 
   try {
-    const source = await enqueueScan(root, wanted);
+    const { source, moved } = await enqueueScan(root, wanted);
     return {
       ok: true,
       root,
       source: { id: source.id, name: source.name, path: source.path },
+      moved,
       sources: publicSources(),
       /* Jumlah lagu playlist manual ikut berubah saat isi folder berubah. */
       playlists: publicPlaylists(),
@@ -633,6 +707,47 @@ ipcMain.handle('library:removeSource', async (_e, id) => {
   await saveCache();
   schedulePrune();
   return { ok: true, sources: publicSources(), playlists: publicPlaylists(), tracks: publicTracks() };
+});
+
+ipcMain.handle('library:relocateSource', async (_e, id, newRoot) => {
+  if (!sources.some((s) => s.id === id)) return { ok: false, error: 'Playlist tidak ditemukan' };
+  if (typeof newRoot !== 'string' || !newRoot.trim()) return { ok: false, error: 'Folder kosong' };
+  if (!isApprovedRoot(newRoot)) {
+    return { ok: false, error: 'Folder belum dipilih lewat dialog' };
+  }
+  try {
+    const stat = await fsp.stat(newRoot);
+    if (!stat.isDirectory()) return { ok: false, error: 'Path itu bukan folder' };
+  } catch {
+    return { ok: false, error: 'Folder tidak ditemukan' };
+  }
+  try {
+    /* Lewat antrean scan yang sama supaya tidak bertabrakan dengan scan lain. */
+    const seq = ++opSeq;
+    const job = scanChain.then(async () => {
+      scansRunning++;
+      try {
+        if ((removedAtSeq.get(id) || 0) > seq) throw new Error('Playlist dihapus');
+        return await relocateIntoSource(id, newRoot);
+      } finally {
+        scansRunning--;
+      }
+    });
+    scanChain = job.catch(() => {});
+    const { source, moved } = await job;
+    return {
+      ok: true,
+      source: { id: source.id, name: source.name, path: source.path },
+      previousId: id,
+      moved,
+      linked: Object.keys(moved).length,
+      sources: publicSources(),
+      playlists: publicPlaylists(),
+      tracks: publicTracks()
+    };
+  } catch (err) {
+    return { ok: false, error: (err && err.message) || 'Gagal memindahkan folder' };
+  }
 });
 
 ipcMain.handle('library:renameSource', async (_e, id, name) => {
@@ -686,6 +801,55 @@ ipcMain.handle('playlist:addTracks', async (_e, id, paths) => {
   playlists = playlists.map((p) => (p.id === id ? addTracksToPlaylist(p, list) : p));
   await saveCache();
   return { ok: true, playlists: publicPlaylists() };
+});
+
+ipcMain.handle('playlist:removeTracks', async (_e, id, paths) => {
+  const target = playlists.find((p) => p.id === id);
+  if (!target) return { ok: false, error: 'Playlist tidak ditemukan' };
+  const list = (Array.isArray(paths) ? paths : [paths]).filter((p) => typeof p === 'string' && p);
+  if (!list.length) return { ok: false, error: 'Tidak ada lagu yang dipilih' };
+  const next = removeTracksFromPlaylist(target, list);
+  const removed = target.paths.length - next.paths.length;
+  playlists = playlists.map((p) => (p.id === id ? next : p));
+  if (removed) {
+    /* Simpan isi sebelumnya untuk tombol "Batalkan" di toast. */
+    lastRemoval = { playlistId: id, before: target.paths.slice(), after: next.paths.slice() };
+    await saveCache();
+  }
+  return { ok: true, removed, playlists: publicPlaylists() };
+});
+
+/* Batalkan pengeluaran terakhir — hanya kalau playlist belum berubah lagi
+   sejak itu, supaya tidak menimpa edit yang lebih baru. Renderer tidak bisa
+   mengirim path sembarang lewat sini: isinya diambil dari snapshot main. */
+ipcMain.handle('playlist:undoRemove', async (_e, id) => {
+  const target = playlists.find((p) => p.id === id);
+  if (!target || !lastRemoval || lastRemoval.playlistId !== id) {
+    return { ok: false, error: 'Tidak ada yang bisa dibatalkan' };
+  }
+  const same =
+    target.paths.length === lastRemoval.after.length &&
+    target.paths.every((p, i) => p === lastRemoval.after[i]);
+  if (!same) return { ok: false, error: 'Playlist sudah berubah sejak itu' };
+  const restored = lastRemoval.before;
+  lastRemoval = null;
+  playlists = playlists.map((p) => (p.id === id ? { ...p, paths: restored } : p));
+  await saveCache();
+  return { ok: true, playlists: publicPlaylists() };
+});
+
+ipcMain.handle('playlist:moveTrack', async (_e, id, fromPath, targetPath, placement) => {
+  const target = playlists.find((p) => p.id === id);
+  if (!target) return { ok: false, error: 'Playlist tidak ditemukan' };
+  if (typeof fromPath !== 'string' || typeof targetPath !== 'string') {
+    return { ok: false, error: 'Lagu tidak valid' };
+  }
+  const next = movePlaylistTrack(target, fromPath, targetPath, placement === 'after' ? 'after' : 'before');
+  if (next !== target) {
+    playlists = playlists.map((p) => (p.id === id ? next : p));
+    await saveCache();
+  }
+  return { ok: true, moved: next !== target, playlists: publicPlaylists() };
 });
 
 /** Isi playlist manual sebagai daftar track lengkap, URUT sesuai playlist. */

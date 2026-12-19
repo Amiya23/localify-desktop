@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { IconPlay, IconHeart, IconMore, IconMusic } from './Icons.jsx';
 import { fmtTime } from './Player.jsx';
 import { visibleRange } from './virtualRange.mjs';
@@ -32,13 +32,23 @@ const TrackRow = memo(function TrackRow({
   showIndex,
   onPlay,
   onToggleFav,
-  onReveal,
-  onContextMenu
+  onContextMenu,
+  drag,
+  dragging,
+  dropMark
 }) {
   return (
     <div
-      className={`track-row ${playing ? 'playing' : ''}`}
+      className={`track-row ${playing ? 'playing' : ''} ${dragging ? 'dragging' : ''} ${
+        dropMark ? `drop-${dropMark}` : ''
+      }`}
       style={showAlbum ? undefined : NO_ALBUM_COLUMNS}
+      draggable={!!drag}
+      onDragStart={drag ? (e) => drag.start(e, t) : undefined}
+      onDragOver={drag ? (e) => drag.over(e, t) : undefined}
+      onDrop={drag ? (e) => drag.drop(e, t) : undefined}
+      onDragEnd={drag ? drag.end : undefined}
+      title={drag ? 'Tarik untuk menggeser urutan' : undefined}
       onDoubleClick={() => onPlay(t)}
       onContextMenu={(e) => {
         if (!onContextMenu) return;
@@ -92,9 +102,12 @@ const TrackRow = memo(function TrackRow({
               className="icon-btn"
               onClick={(e) => {
                 e.stopPropagation();
-                onReveal(t);
+                if (!onContextMenu) return;
+                const r = e.currentTarget.getBoundingClientRect();
+                onContextMenu(t, r.left, r.bottom + 4);
               }}
-              title="Buka di Explorer"
+              title="Lainnya"
+              aria-haspopup="menu"
             >
               <IconMore size={16} />
             </button>
@@ -167,13 +180,54 @@ export function TrackTable({
   favorites,
   onPlay,
   onToggleFav,
-  onReveal,
   onContextMenu,
   scrollRoot,
+  onReorder,
   showAlbum = true,
   showIndex = true
 }) {
   const listRef = useRef(null);
+  const [dragId, setDragId] = useState(null);
+  const [drop, setDrop] = useState(null); // { id, placement }
+  const dragTrack = useRef(null);
+
+  /* Tarik-lepas hanya aktif kalau pemanggil bisa menyimpan urutan baru
+   * (playlist manual). Separuh atas baris = taruh sebelum, bawah = sesudah. */
+  const drag = useMemo(() => {
+    if (!onReorder) return null;
+    const placementOf = (e) => {
+      const r = e.currentTarget.getBoundingClientRect();
+      return e.clientY < r.top + r.height / 2 ? 'before' : 'after';
+    };
+    const reset = () => {
+      dragTrack.current = null;
+      setDragId(null);
+      setDrop(null);
+    };
+    return {
+      start(e, t) {
+        dragTrack.current = t;
+        setDragId(t.id);
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', t.id);
+      },
+      over(e, t) {
+        const from = dragTrack.current;
+        if (!from || from.id === t.id) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        const placement = placementOf(e);
+        setDrop((d) => (d && d.id === t.id && d.placement === placement ? d : { id: t.id, placement }));
+      },
+      drop(e, t) {
+        e.preventDefault();
+        const from = dragTrack.current;
+        if (from && from.id !== t.id) onReorder(from, t, placementOf(e));
+        reset();
+      },
+      end: reset
+    };
+  }, [onReorder]);
   const virtual = !!scrollRoot && tracks.length > VIRTUALIZE_AFTER;
   const { start, end, rowHeight } = useVirtualRows(tracks.length, scrollRoot, listRef, virtual);
   const visible = virtual ? tracks.slice(start, end) : tracks;
@@ -203,8 +257,10 @@ export function TrackTable({
             showIndex={showIndex}
             onPlay={onPlay}
             onToggleFav={onToggleFav}
-            onReveal={onReveal}
             onContextMenu={onContextMenu}
+            drag={drag}
+            dragging={dragId === t.id}
+            dropMark={drop && drop.id === t.id ? drop.placement : null}
           />
         ))}
       </div>
