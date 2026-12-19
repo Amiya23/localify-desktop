@@ -3,17 +3,7 @@ import { IconMusic, IconFolder, IconSearch, IconClose } from './Icons.jsx';
 import { sortTracks } from './sortTracks.mjs';
 import { albumKeyOf, groupAlbums, recentlyAddedTracks } from './albums.mjs';
 import { ContextMenu } from './ContextMenu.jsx';
-import {
-  reorderIds,
-  queueAfterPlayNext,
-  shuffleIds,
-  appendUnique,
-  unshuffledQueue,
-  moveIdRelative,
-  remapIdList,
-  restoreQueue,
-  resumePosition
-} from './queueOrder.mjs';
+import { moveIdRelative, remapIdList } from './queueOrder.mjs';
 import { playlistNameError } from './playlistName.mjs';
 import { nextTheme, resolveTheme } from './theme.mjs';
 import { NameDialog } from './NameDialog.jsx';
@@ -21,7 +11,7 @@ import { ConfirmDialog } from './ConfirmDialog.jsx';
 import { createPersister } from './persist.mjs';
 import { useSleepTimer } from './hooks/useSleepTimer.js';
 import { useLyrics } from './hooks/useLyrics.js';
-import { useMediaSession } from './hooks/useMediaSession.js';
+import { usePlayer } from './hooks/usePlayer.js';
 import { TitleBar } from './components/TitleBar.jsx';
 import { Sidebar } from './components/Sidebar.jsx';
 import { QueuePanel } from './components/QueuePanel.jsx';
@@ -31,11 +21,8 @@ import { HomeView } from './views/HomeView.jsx';
 import { SearchView } from './views/SearchView.jsx';
 import { LibraryView } from './views/LibraryView.jsx';
 
-const REPEAT_NEXT = { off: 'all', all: 'one', one: 'off' };
 const TOAST_MS = 2200;
 const TOAST_ACTION_MS = 6000;
-/* Berhenti melewati file rusak setelah sekian kali berturut-turut. */
-const MAX_ERROR_SKIPS = 10;
 
 const lower = (v) => String(v ?? '').toLowerCase();
 
@@ -80,50 +67,18 @@ export default function App() {
     });
   }, []);
 
-  /* ---------------- pemutar ---------------- */
-  const [current, setCurrent] = useState(null);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [shuffle, setShuffle] = useState(false);
-  const [repeat, setRepeat] = useState('off'); // off | all | one
-  const [volume, setVolume] = useState(0.85);
-  const [muted, setMuted] = useState(false);
-  const [time, setTime] = useState(0);
-  const [duration, setDuration] = useState(0);
-  const [playQueue, setPlayQueue] = useState([]); // urutan id yang akan diputar
-
   /* ---------------- preferensi ---------------- */
   const [favorites, setFavorites] = useState([]);
   const [theme, setTheme] = useState('dark');
   const [hydrated, setHydrated] = useState(false);
-  const [restored, setRestored] = useState(false);
-  const restoredRef = useRef(false);
 
   const audioRef = useRef(null);
-  const urlCache = useRef(new Map());
   const scrollRef = useRef(null);
   const toastTimer = useRef(0);
-  const lastTrackIdRef = useRef(null);
-  /* Antrian & posisi sesi sebelumnya, dipakai sekali saat pemulihan. */
-  const sessionRef = useRef({ queue: null, queueBase: null, position: 0 });
-  /* Detik terakhir yang disimpan, supaya posisi tidak ditulis tiap timeupdate. */
-  const savedPositionRef = useRef(0);
-  /* Pemutaran memang diminta (bukan sekadar lagu dimuat dalam keadaan jeda). */
-  const wantPlayRef = useRef(false);
-  const errorStreakRef = useRef(0);
-  const skipBrokenRef = useRef(() => false);
-  const baseQueueRef = useRef([]); // urutan asli sebelum diacak
-  const currentIdRef = useRef(null);
   const filteredTracksRef = useRef([]);
-  const playTokenRef = useRef(0);
 
   const [persister] = useState(() => createPersister((patch) => window.api.writeState(patch)));
   const persist = persister.persist;
-
-  const currentRef = useRef(null);
-  useEffect(() => {
-    currentIdRef.current = current ? current.id : null;
-    currentRef.current = current;
-  }, [current]);
 
   const favSet = useMemo(() => new Set(favorites), [favorites]);
   const trackMap = useMemo(() => new Map(tracks.map((t) => [t.id, t])), [tracks]);
@@ -136,6 +91,43 @@ export default function App() {
   }, []);
 
   const sleep = useSleepTimer({ audioRef, showToast });
+  const {
+    current,
+    isPlaying,
+    time,
+    setTime,
+    duration,
+    volume,
+    setVolume,
+    muted,
+    setMuted,
+    repeat,
+    cycleRepeat,
+    shuffle,
+    upNext,
+    hydrate: hydratePlayer,
+    flushPosition,
+    applyLibraryUpdate,
+    togglePlay,
+    playTrack,
+    playShuffled,
+    goNext,
+    goPrev,
+    seekTo,
+    playNext,
+    addToQueue,
+    moveInQueue,
+    toggleShuffle
+  } = usePlayer({
+    audioRef,
+    tracks,
+    trackMap,
+    persist,
+    showToast,
+    consumeAtEnd: sleep.consumeAtEnd,
+    hydrated,
+    ready: !loading
+  });
   const { lyricLines, lyricState, activeLyric } = useLyrics(current, time);
 
   /* ---------------- persistensi ---------------- */
@@ -143,10 +135,7 @@ export default function App() {
   useEffect(() => {
     const flushAll = () => {
       /* Posisi putar disimpan per 10 detik; yang terbaru ditulis saat keluar. */
-      const a = audioRef.current;
-      if (restoredRef.current && a && a.getAttribute('src')) {
-        persist({ position: Math.round(a.currentTime * 10) / 10 });
-      }
+      flushPosition();
       return persister.flush();
     };
     const off = window.api.onFlushRequest(flushAll);
@@ -158,7 +147,7 @@ export default function App() {
       off();
       window.removeEventListener('beforeunload', onUnload);
     };
-  }, [persister, persist]);
+  }, [persister, flushPosition]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -167,18 +156,10 @@ export default function App() {
 
   useEffect(() => {
     if (!hydrated) return;
-    persist({ favorites, volume, shuffle, repeat, folder, sortMode, sortDir });
-  }, [hydrated, favorites, volume, shuffle, repeat, folder, sortMode, sortDir, persist]);
+    persist({ favorites, folder, sortMode, sortDir });
+  }, [hydrated, favorites, folder, sortMode, sortDir, persist]);
 
   useEffect(() => window.api.onWindowState((s) => setMaximized(!!s.maximized)), []);
-
-  useEffect(() => {
-    window.api.reportPlaybackState({
-      title: current?.title || '',
-      artist: current?.artist || '',
-      isPlaying
-    });
-  }, [current, isPlaying]);
 
   /* ---------------- library ---------------- */
   const applyLibrary = useCallback(
@@ -187,32 +168,18 @@ export default function App() {
       if (Array.isArray(res.tracks)) setTracks(res.tracks);
       if (Array.isArray(res.sources)) setSources(res.sources);
       if (Array.isArray(res.playlists)) setPlaylists(res.playlists);
-      urlCache.current.clear();
       /* Lagu yang di-rename / foldernya dipindah mendapat id baru; main sudah
        * memperbarui state.json, di sini state di memori ikut disesuaikan. */
       const moved = res.moved && typeof res.moved === 'object' ? res.moved : null;
-      if (moved && Object.keys(moved).length) {
-        setFavorites((f) => remapIdList(f, moved));
-        setPlayQueue((q) => remapIdList(q, moved));
-        baseQueueRef.current = remapIdList(baseQueueRef.current, moved);
-        if (lastTrackIdRef.current && moved[lastTrackIdRef.current]) {
-          lastTrackIdRef.current = moved[lastTrackIdRef.current];
-        }
-      }
-      if (Array.isArray(res.tracks)) {
-        setCurrent((cur) => {
-          if (!cur) return cur;
-          const id = (moved && moved[cur.id]) || cur.id;
-          return res.tracks.find((t) => t.id === id) || cur;
-        });
-      }
+      if (moved && Object.keys(moved).length) setFavorites((f) => remapIdList(f, moved));
+      applyLibraryUpdate(res.tracks, moved);
       if (notify) {
         if (added) showToast(`Playlist "${added.name}" ditambahkan · ${added.count} lagu`);
         else showToast(`${(res.tracks || []).length} lagu dimuat`);
       }
       return true;
     },
-    [showToast]
+    [showToast, applyLibraryUpdate]
   );
 
   /* Pindai folder -> jadi playlist; folder lain tetap. */
@@ -277,16 +244,8 @@ export default function App() {
         const st = (await window.api.readState()) || {};
         setTheme(resolveTheme(st.theme, window.matchMedia('(prefers-color-scheme: light)').matches));
         if (Array.isArray(st.favorites)) setFavorites(st.favorites);
-        if (typeof st.volume === 'number') setVolume(Math.min(1, Math.max(0, st.volume)));
-        if (typeof st.shuffle === 'boolean') setShuffle(st.shuffle);
-        if (REPEAT_NEXT[st.repeat]) setRepeat(st.repeat);
+        hydratePlayer(st);
         if (typeof st.folder === 'string' && st.folder) setFolder(st.folder);
-        if (st.lastTrackId) lastTrackIdRef.current = st.lastTrackId;
-        sessionRef.current = {
-          queue: Array.isArray(st.queue) ? st.queue : null,
-          queueBase: Array.isArray(st.queueBase) ? st.queueBase : null,
-          position: typeof st.position === 'number' ? st.position : 0
-        };
         if (typeof st.sortMode === 'string') setSortMode(st.sortMode);
         if (st.sortDir === 'asc' || st.sortDir === 'desc') setSortDir(st.sortDir);
         sleep.restore(st.sleep);
@@ -683,294 +642,6 @@ export default function App() {
     [nameDialog, refreshPlaylists, showToast]
   );
 
-  /* ---------------- pemutaran ---------------- */
-  const resolveUrl = useCallback(async (track) => {
-    if (!track) return null;
-    const cached = urlCache.current.get(track.id);
-    if (cached) return cached;
-    const url = await window.api.mediaUrl(track.path);
-    if (url) urlCache.current.set(track.id, url);
-    return url;
-  }, []);
-
-  /** Muat lagu ke <audio>. Klik beruntun: hanya permintaan terakhir yang menang. */
-  const loadTrack = useCallback(
-    async (track, autoplay, startAt = 0) => {
-      const token = ++playTokenRef.current;
-      setCurrent(track);
-      wantPlayRef.current = !!autoplay;
-      savedPositionRef.current = startAt;
-      persist({ lastTrackId: track.id, position: startAt });
-      const a = audioRef.current;
-      if (!a) return;
-      const url = await resolveUrl(track);
-      if (!url || token !== playTokenRef.current) return;
-      a.src = url;
-      a.currentTime = 0;
-      setTime(startAt);
-      if (startAt > 0) {
-        /* Durasi baru diketahui setelah metadata dimuat. */
-        a.addEventListener(
-          'loadedmetadata',
-          () => {
-            if (token !== playTokenRef.current) return;
-            const at = resumePosition(startAt, a.duration);
-            a.currentTime = at;
-            setTime(at);
-          },
-          { once: true }
-        );
-      }
-      if (!autoplay) return;
-      try {
-        await a.play();
-      } catch {
-        /* autoplay diblokir / src sudah diganti lagi */
-      }
-    },
-    [resolveUrl, persist]
-  );
-
-  const togglePlay = useCallback(() => {
-    const a = audioRef.current;
-    if (!a || !current) return;
-    if (a.paused) {
-      wantPlayRef.current = true;
-      a.play().catch(() => {});
-    } else a.pause();
-  }, [current]);
-
-  const playTrack = useCallback(
-    async (track, contextList, keepQueue = false) => {
-      if (!track) return;
-      if (!keepQueue) {
-        const list = contextList && contextList.length ? contextList : tracks;
-        const ids = list.map((t) => t.id);
-        baseQueueRef.current = ids;
-        setPlayQueue(shuffle ? shuffleIds(ids, track.id) : ids);
-      }
-      if (current && current.id === track.id) {
-        togglePlay();
-        return;
-      }
-      await loadTrack(track, true);
-    },
-    [tracks, shuffle, current, togglePlay, loadTrack]
-  );
-
-  /** Putar daftar dalam urutan acak (tombol "Acak"). */
-  const playShuffled = useCallback(
-    (list) => {
-      if (!list || !list.length) return;
-      const ids = list.map((t) => t.id);
-      const order = shuffleIds(ids);
-      baseQueueRef.current = ids;
-      setShuffle(true);
-      setPlayQueue(order);
-      const first = list.find((t) => t.id === order[0]);
-      if (current && current.id === first.id) {
-        audioRef.current?.play().catch(() => {});
-      } else {
-        loadTrack(first, true);
-      }
-    },
-    [current, loadTrack]
-  );
-
-  /* Selama tidak diacak, urutan asli = antrian (termasuk geser & tambah). */
-  useEffect(() => {
-    if (!shuffle) baseQueueRef.current = playQueue;
-  }, [shuffle, playQueue]);
-
-  /* ---- pulihkan sesi terakhir: lagu, posisi, dan antrian (dijeda) ---- */
-  useEffect(() => {
-    if (restoredRef.current) return;
-    if (!hydrated || loading) return;
-    restoredRef.current = true;
-    setRestored(true);
-    const t = lastTrackIdRef.current ? trackMap.get(lastTrackIdRef.current) : null;
-    if (!t) return;
-    const session = sessionRef.current;
-    const { queue, base } = restoreQueue({
-      saved: session.queue,
-      savedBase: session.queueBase,
-      currentId: t.id,
-      known: trackMap,
-      shuffle,
-      fallback: tracks.map((x) => x.id)
-    });
-    baseQueueRef.current = base;
-    setPlayQueue(queue);
-    loadTrack(t, false, resumePosition(session.position, t.duration));
-  }, [hydrated, loading, tracks, trackMap, shuffle, loadTrack]);
-
-  /* Antrian disimpan setelah pemulihan selesai (sebelum itu masih kosong dan
-   * akan menimpa antrian tersimpan). */
-  useEffect(() => {
-    if (!restored) return;
-    persist({ queue: playQueue, queueBase: shuffle ? baseQueueRef.current : null });
-  }, [restored, playQueue, shuffle, persist]);
-
-  const nextTrack = useCallback(
-    (dir = 1) => {
-      if (!current || !playQueue.length) return null;
-      const i = playQueue.indexOf(current.id);
-      if (i === -1) return trackMap.get(playQueue[0]) || null;
-      let n = i + dir;
-      if (n >= playQueue.length || n < 0) {
-        if (repeat !== 'all') return null;
-        n = (n + playQueue.length) % playQueue.length;
-      }
-      return trackMap.get(playQueue[n]) || null;
-    },
-    [current, playQueue, repeat, trackMap]
-  );
-
-  const goNext = useCallback(
-    (auto = false) => {
-      if (auto && repeat === 'one') {
-        const a = audioRef.current;
-        if (a) {
-          a.currentTime = 0;
-          a.play().catch(() => {});
-        }
-        return;
-      }
-      const t = nextTrack(1);
-      if (t) playTrack(t, null, true);
-    },
-    [nextTrack, playTrack, repeat]
-  );
-
-  /* File rusak/hilang saat sedang memutar: lanjut ke lagu berikutnya. */
-  useEffect(() => {
-    skipBrokenRef.current = () => {
-      const t = nextTrack(1);
-      if (!t) return false;
-      playTrack(t, null, true);
-      return true;
-    };
-  }, [nextTrack, playTrack]);
-
-  const goPrev = useCallback(() => {
-    const a = audioRef.current;
-    if (a && a.currentTime > 3) {
-      a.currentTime = 0;
-      return;
-    }
-    const t = nextTrack(-1);
-    if (t) playTrack(t, null, true);
-  }, [nextTrack, playTrack]);
-
-  useEffect(
-    () =>
-      window.api.onTrayCommand((command) => {
-        if (command === 'sync-request') {
-          window.api.reportPlaybackState({
-            title: current?.title || '',
-            artist: current?.artist || '',
-            isPlaying: !!(audioRef.current && !audioRef.current.paused)
-          });
-          return;
-        }
-        if (command === 'toggle-playback') {
-          const audio = audioRef.current;
-          if (!audio || !current) return;
-          const shouldPlay = audio.paused;
-          if (shouldPlay) audio.play().catch(() => {});
-          else audio.pause();
-          window.api.reportTrayCommandResult({ command, isPlaying: shouldPlay });
-        } else if (command === 'next-track') {
-          goNext(false);
-        } else if (command === 'previous-track') {
-          goPrev();
-        }
-      }),
-    [current, goNext, goPrev]
-  );
-
-  /* ---- event <audio> ---- */
-  const { consumeAtEnd } = sleep;
-  useEffect(() => {
-    const a = audioRef.current;
-    if (!a) return undefined;
-
-    const savePosition = () => {
-      if (!a.getAttribute('src')) return;
-      savedPositionRef.current = a.currentTime;
-      persist({ position: Math.round(a.currentTime * 10) / 10 });
-    };
-    const onTime = () => {
-      setTime(a.currentTime);
-      if (Math.abs(a.currentTime - savedPositionRef.current) >= 10) savePosition();
-    };
-    const onMeta = () => setDuration(a.duration || 0);
-    const onPlay = () => setIsPlaying(true);
-    const onPlaying = () => {
-      errorStreakRef.current = 0;
-    };
-    const onPause = () => {
-      setIsPlaying(false);
-      savePosition();
-    };
-    const onEnded = () => {
-      if (consumeAtEnd()) {
-        a.pause();
-        a.currentTime = 0;
-        return;
-      }
-      goNext(true);
-    };
-    const onErr = () => {
-      /* Tanpa src (belum ada lagu) bukan galat yang perlu dilaporkan. */
-      if (!a.getAttribute('src')) return;
-      setIsPlaying(false);
-      const title = currentRef.current ? `"${currentRef.current.title}"` : 'file ini';
-      /* Hanya lewati kalau user memang sedang memutar; lagu yang dipulihkan
-       * dalam keadaan jeda tidak boleh tiba-tiba memutar lagu lain. */
-      if (wantPlayRef.current && errorStreakRef.current < MAX_ERROR_SKIPS) {
-        errorStreakRef.current += 1;
-        if (skipBrokenRef.current()) {
-          showToast(`Tidak bisa memutar ${title} · lanjut ke berikutnya`);
-          return;
-        }
-      }
-      showToast(`Tidak bisa memutar ${title}`);
-    };
-
-    const events = {
-      timeupdate: onTime,
-      loadedmetadata: onMeta,
-      durationchange: onMeta,
-      play: onPlay,
-      playing: onPlaying,
-      pause: onPause,
-      ended: onEnded,
-      seeked: savePosition,
-      error: onErr
-    };
-    for (const [name, fn] of Object.entries(events)) a.addEventListener(name, fn);
-    return () => {
-      for (const [name, fn] of Object.entries(events)) a.removeEventListener(name, fn);
-    };
-  }, [goNext, showToast, consumeAtEnd, persist]);
-
-  useMediaSession({ audioRef, current, isPlaying, goNext, goPrev });
-
-  useEffect(() => {
-    const a = audioRef.current;
-    if (!a) return;
-    a.muted = muted;
-    a.volume = volume;
-  }, [volume, muted]);
-
-  const seekTo = useCallback((seconds) => {
-    const a = audioRef.current;
-    if (!a || !Number.isFinite(seconds)) return;
-    a.currentTime = Math.max(0, seconds);
-    setTime(a.currentTime);
-  }, []);
-
   /* Folder tujuan tombol "Scan ulang" dan Ctrl+R: folder yang sedang dilihat,
    * kalau tidak folder terakhir yang dipindai — tapi hanya kalau folder itu
    * masih terdaftar sebagai playlist. Folder yang playlist-nya sudah dihapus
@@ -1023,7 +694,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [nameDialog, confirmDialog, togglePlay, rescan, goNext, goPrev]);
+  }, [nameDialog, confirmDialog, togglePlay, rescan, goNext, goPrev, setVolume]);
 
   const toggleFav = useCallback((track) => {
     setFavorites((f) => (f.includes(track.id) ? f.filter((x) => x !== track.id) : [...f, track.id]));
@@ -1032,46 +703,6 @@ export default function App() {
   const revealTrack = useCallback((track) => {
     window.api.showItem(track.path);
   }, []);
-
-  /* ---------------- antrian ---------------- */
-  const playNext = useCallback(
-    (track) => {
-      if (!track) return;
-      const cur = currentIdRef.current;
-      setPlayQueue((q) => queueAfterPlayNext(q, cur, track.id));
-      /* Ikut dicatat di urutan asli supaya tidak hilang saat acak dimatikan. */
-      baseQueueRef.current = queueAfterPlayNext(baseQueueRef.current, cur, track.id);
-      showToast(`"${track.title}" diputar berikutnya`);
-    },
-    [showToast]
-  );
-
-  const addToQueue = useCallback(
-    (track) => {
-      if (!track) return;
-      setPlayQueue((q) => appendUnique(q, track.id));
-      baseQueueRef.current = appendUnique(baseQueueRef.current, track.id);
-      showToast(`"${track.title}" ditambahkan ke antrian`);
-    },
-    [showToast]
-  );
-
-  const moveInQueue = useCallback((sourceId, targetId) => {
-    setPlayQueue((q) => reorderIds(q, sourceId, targetId));
-  }, []);
-
-  /* Acak hidup: lagu sekarang tetap di depan. Acak mati: kembali ke urutan asli
-   * dan lanjut dari posisi lagu sekarang di urutan itu. */
-  const toggleShuffle = useCallback(() => {
-    const next = !shuffle;
-    setShuffle(next);
-    if (!playQueue.length) return;
-    setPlayQueue(
-      next
-        ? shuffleIds(playQueue, currentIdRef.current)
-        : unshuffledQueue(baseQueueRef.current, playQueue)
-    );
-  }, [shuffle, playQueue]);
 
   const openTrackMenu = useCallback((track, x, y) => {
     setCtxMenu({ open: true, x, y, track });
@@ -1202,20 +833,6 @@ export default function App() {
   const recentlyAdded = useMemo(() => recentlyAddedTracks(tracks), [tracks]);
 
   const totalDuration = useMemo(() => tracks.reduce((s, t) => s + (t.duration || 0), 0), [tracks]);
-
-  const queueTracks = useMemo(
-    () => playQueue.map((id) => trackMap.get(id)).filter(Boolean),
-    [playQueue, trackMap]
-  );
-
-  /* lagu yang benar-benar akan diputar berikutnya, sesuai urutan antrian */
-  const upNext = useMemo(() => {
-    if (!queueTracks.length) return [];
-    const i = current ? queueTracks.findIndex((t) => t.id === current.id) : -1;
-    if (i === -1) return queueTracks;
-    const after = queueTracks.slice(i + 1);
-    return repeat === 'all' ? [...after, ...queueTracks.slice(0, i)] : after;
-  }, [queueTracks, current, repeat]);
 
   /* Props bersama semua tabel lagu. */
   const table = useMemo(
@@ -1436,7 +1053,7 @@ export default function App() {
         shuffle={shuffle}
         onToggleShuffle={toggleShuffle}
         repeat={repeat}
-        onCycleRepeat={() => setRepeat((r) => REPEAT_NEXT[r] || 'off')}
+        onCycleRepeat={cycleRepeat}
         onPrev={goPrev}
         onNext={() => goNext(false)}
         onTogglePlay={togglePlay}
