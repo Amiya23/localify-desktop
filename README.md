@@ -108,7 +108,7 @@ diabaikan git.
 ## Data pengguna
 
 Semua data ada di `%APPDATA%\localify-desktop` (`state.json`, `library.json`,
-`covers/`). Uninstaller **tidak** menghapus folder ini, jadi library tetap utuh
+`playlists.json`, `covers/`). Uninstaller **tidak** menghapus folder ini, jadi library tetap utuh
 saat aplikasi di-uninstall atau dipasang ulang.
 
 - `state.json` dan `library.json` ditulis secara atomik (`.tmp` → `rename`) dan
@@ -124,16 +124,18 @@ saat aplikasi di-uninstall atau dipasang ulang.
 ## Struktur
 
 - `src/` — renderer React
-  - `App.jsx` — state & logika (library, playlist, pemutaran, antrian)
+  - `App.jsx` — state library, playlist, navigasi, dan dialog
   - `views/` — Beranda, Cari, Koleksi
   - `components/` — title bar, sidebar, player, panel antrian & lirik
-  - `hooks/` — sleep timer, lirik, Media Session
+  - `hooks/` — `usePlayer` (pemutar, antrian, pemulihan sesi), sleep timer, lirik, Media Session, dialog
+  - `playerQueue.mjs` — reducer antrian (acak, putar berikutnya, geser), diuji tanpa React
   - `*.mjs` — logika murni yang diuji unit test (antrian, urutan, persist, virtualisasi, …)
 - `electron/` — main process
   - `main.js` — window, tray, IPC
   - `mediaProtocol.js`, `appProtocol.js` — skema `lm://` dan `app://`
   - `scanner.js`, `watcher.js` — pemindai folder & pengawas perubahan
   - `jsonStore.js` — penyimpanan JSON atomik
+  - `relink.js` — menyambungkan lagu yang di-rename / foldernya dipindah
   - helper murni lain (`library.js`, `playlists.js`, `mediaScope.js`, …)
 - `tests/` — unit test (`*.test.mjs`) dan `tests/e2e/` (suite CDP)
 - `scripts/` — alat bantu build (sertifikat, ikon thumbar)
