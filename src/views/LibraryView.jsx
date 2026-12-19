@@ -5,12 +5,12 @@ import { SORT_MODES } from '../sortTracks.mjs';
 import { formatTotalDuration } from '../playlistStats.mjs';
 
 /** Judul & label hero sesuai filter yang aktif. */
-function heading({ albumFilter, sourceFilter, playlistFilter, favOnly, sources, playlists }) {
+function heading({ albumFilter, albumName, sourceFilter, playlistFilter, favOnly, sources, playlists }) {
   if (playlistFilter) {
     const pl = playlists.find((p) => p.id === playlistFilter);
     return { eyebrow: 'Playlist', title: pl ? pl.name : 'Playlist' };
   }
-  if (albumFilter !== 'all') return { eyebrow: 'Album', title: albumFilter };
+  if (albumFilter !== 'all') return { eyebrow: 'Album', title: albumName || 'Album' };
   if (sourceFilter !== 'all') {
     return { eyebrow: 'Playlist', title: sources.find((s) => s.id === sourceFilter)?.name || 'Semua Lagu' };
   }
@@ -37,8 +37,8 @@ export function LibraryView({
   onRemove
 }) {
   const { albumFilter, playlistFilter } = filter;
-  const { eyebrow, title } = heading({ ...filter, sources, playlists });
   const album = albumFilter !== 'all' ? albums.find((a) => a.key === albumFilter) : null;
+  const { eyebrow, title } = heading({ ...filter, albumName: album?.name, sources, playlists });
   const heroCover = album?.coverUrl || tracks.find((t) => t.coverUrl)?.coverUrl;
   const totalSeconds = tracks.reduce((s, t) => s + (t.duration || 0), 0);
 

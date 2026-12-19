@@ -23,6 +23,7 @@ const {
   flattenTracks,
   migrateCache,
   buildCache,
+  serializePlaylists,
   sourceIdFor,
   sourceStats,
   hydrateCache
@@ -64,6 +65,9 @@ const USER_DATA = app.getPath('userData');
 const COVER_CACHE = path.join(USER_DATA, 'covers');
 const STATE_FILE = path.join(USER_DATA, 'state.json');
 const LIBRARY_FILE = path.join(USER_DATA, 'library.json');
+/* Playlist manual disimpan terpisah: tiap edit playlist cukup menulis berkas
+ * kecil ini, bukan seluruh cache metadata library. */
+const PLAYLISTS_FILE = path.join(USER_DATA, 'playlists.json');
 const DIST_DIR = path.join(__dirname, '..', 'dist');
 const ICON_PATH = path.join(__dirname, '..', 'build', 'icon.ico');
 const THUMBAR_DIR = path.join(__dirname, '..', 'build', 'thumbar');
@@ -91,6 +95,7 @@ const logError = (message) => appendLog('error.log', message);
 
 const stateStore = createJsonStore(STATE_FILE, { pretty: true, onEvent: logError });
 const libraryStore = createJsonStore(LIBRARY_FILE, { onEvent: logError });
+const playlistsStore = createJsonStore(PLAYLISTS_FILE, { pretty: true, onEvent: logError });
 
 /* ------------------------------------------------------------------ *
  * State proses utama
@@ -190,6 +195,39 @@ function saveCache() {
       return false;
     }
   );
+}
+
+/** Simpan playlist manual saja (berkas kecil). */
+function savePlaylists() {
+  return playlistsStore.write({ version: 1, playlists: serializePlaylists(playlists) }).then(
+    () => true,
+    (err) => {
+      logError(`gagal menyimpan playlist: ${err && err.message}`);
+      return false;
+    }
+  );
+}
+
+/**
+ * Playlist dari playlists.json; kalau belum ada (versi lama), ambil dari
+ * library.json lalu pindahkan ke berkas sendiri.
+ */
+async function loadPlaylists(fromCache) {
+  let res = null;
+  try {
+    res = await playlistsStore.read();
+  } catch {
+    res = null;
+  }
+  if (res && res.data && Array.isArray(res.data.playlists)) {
+    return hydrateCache({ playlists: res.data.playlists }).playlists;
+  }
+  const list = Array.isArray(fromCache) ? fromCache : [];
+  if (!res || res.status === 'missing') {
+    playlists = list;
+    await savePlaylists();
+  }
+  return list;
 }
 
 async function loadCache() {
@@ -324,15 +362,25 @@ async function scanIntoSource(root, name, seq) {
     throw new Error('Playlist dihapus saat sedang dipindai');
   }
 
+  /* Scanner mengembalikan objek cache yang sama untuk file yang tidak
+   * berubah. Semua sama => tidak ada yang perlu ditulis (scan latar saat
+   * start tidak menulis ulang library.json tiap kali aplikasi dibuka). */
+  const oldTracks = existing && Array.isArray(existing.tracks) ? existing.tracks : null;
+  const unchanged =
+    !!oldTracks &&
+    name === undefined &&
+    oldTracks.length === tracks.length &&
+    tracks.every((t) => cached[t.path] === t);
+
   const applied = addOrUpdateSource(sources, { path: root, name });
   sources = applied.sources;
   const target = sources.find((s) => s.id === applied.source.id);
   if (target) target.tracks = tracks;
 
   /* File yang di-rename / dipindah antar subfolder mendapat id baru. */
-  const moved = await relinkMoved(existing ? existing.tracks : [], tracks);
+  const moved = unchanged ? {} : await relinkMoved(oldTracks || [], tracks);
 
-  await saveCache();
+  if (!unchanged) await saveCache();
   watcher.watch(root);
   schedulePrune();
   return { source: applied.source, moved };
@@ -348,7 +396,14 @@ async function relinkMoved(oldTracks, newTracks, roots) {
   const matches = matchMovedTracks(oldTracks, newTracks, roots);
   if (!matches.size) return {};
   const pathMap = pathMapOf(oldTracks, matches);
+  /* Lagu yang sama: waktu masuk library tetap yang lama. */
+  for (const o of oldTracks) {
+    const n = matches.get(o.id);
+    if (n && o.addedAt) n.addedAt = o.addedAt;
+  }
+  const before = playlists;
   playlists = playlists.map((p) => remapPlaylistPaths(p, pathMap));
+  if (playlists.some((p, i) => p !== before[i])) await savePlaylists();
   const idMap = idMapOf(matches);
   try {
     await stateStore.update((current) => remapStateIds(current, idMap));
@@ -676,7 +731,7 @@ ipcMain.handle('library:load', async () => {
     libraryLoaded = true;
     const cache = await loadCache();
     sources = cache.sources || [];
-    playlists = cache.playlists || [];
+    playlists = await loadPlaylists(cache.playlists);
     for (const s of sources) {
       if (s.path) watcher.watch(s.path);
     }
@@ -769,7 +824,7 @@ ipcMain.handle('playlist:create', async (_e, name) => {
   if (checked.error) return { ok: false, error: checked.error };
   const created = createPlaylist(checked.name, playlists);
   playlists = [...playlists, created];
-  await saveCache();
+  await savePlaylists();
   return { ok: true, playlists: publicPlaylists(), created: { id: created.id, name: created.name } };
 });
 
@@ -780,13 +835,13 @@ ipcMain.handle('playlist:rename', async (_e, id, name) => {
   const checked = checkPlaylistName(name, { playlistId: id });
   if (checked.error) return { ok: false, error: checked.error };
   playlists = playlists.map((p) => (p.id === id ? { ...p, name: checked.name } : p));
-  await saveCache();
+  await savePlaylists();
   return { ok: true, playlists: publicPlaylists(), name: checked.name };
 });
 
 ipcMain.handle('playlist:delete', async (_e, id) => {
   playlists = removePlaylist(playlists, id);
-  await saveCache();
+  await savePlaylists();
   return { ok: true, playlists: publicPlaylists() };
 });
 
@@ -799,7 +854,7 @@ ipcMain.handle('playlist:addTracks', async (_e, id, paths) => {
   );
   if (!list.length) return { ok: false, error: 'Lagu tidak ada di library' };
   playlists = playlists.map((p) => (p.id === id ? addTracksToPlaylist(p, list) : p));
-  await saveCache();
+  await savePlaylists();
   return { ok: true, playlists: publicPlaylists() };
 });
 
@@ -814,7 +869,7 @@ ipcMain.handle('playlist:removeTracks', async (_e, id, paths) => {
   if (removed) {
     /* Simpan isi sebelumnya untuk tombol "Batalkan" di toast. */
     lastRemoval = { playlistId: id, before: target.paths.slice(), after: next.paths.slice() };
-    await saveCache();
+    await savePlaylists();
   }
   return { ok: true, removed, playlists: publicPlaylists() };
 });
@@ -834,7 +889,7 @@ ipcMain.handle('playlist:undoRemove', async (_e, id) => {
   const restored = lastRemoval.before;
   lastRemoval = null;
   playlists = playlists.map((p) => (p.id === id ? { ...p, paths: restored } : p));
-  await saveCache();
+  await savePlaylists();
   return { ok: true, playlists: publicPlaylists() };
 });
 
@@ -847,7 +902,7 @@ ipcMain.handle('playlist:moveTrack', async (_e, id, fromPath, targetPath, placem
   const next = movePlaylistTrack(target, fromPath, targetPath, placement === 'after' ? 'after' : 'before');
   if (next !== target) {
     playlists = playlists.map((p) => (p.id === id ? next : p));
-    await saveCache();
+    await savePlaylists();
   }
   return { ok: true, moved: next !== target, playlists: publicPlaylists() };
 });
@@ -942,7 +997,7 @@ function requestRendererFlush(timeoutMs = 800) {
 async function prepareQuit() {
   await requestRendererFlush();
   await Promise.race([
-    Promise.all([stateStore.idle(), libraryStore.idle()]),
+    Promise.all([stateStore.idle(), libraryStore.idle(), playlistsStore.idle()]),
     new Promise((resolve) => setTimeout(resolve, 3000))
   ]);
 }

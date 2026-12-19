@@ -127,6 +127,15 @@ module.exports = async function stabil(ctx) {
     const vol = await ev(`(async () => (await window.api.readState()).volume)()`);
     cek('perubahan volume tersimpan setelah debounce', Math.abs(vol - 0.8) < 1e-9, String(vol));
 
+    /* Penulisan library kedua (ganti nama sumber ke namanya sendiri) supaya
+     * versi sebelumnya tersimpan sebagai .bak. Edit playlist manual tidak lagi
+     * menulis library.json, dan scan tanpa perubahan juga tidak. */
+    const ganti = JSON.parse(await ev(`(async () => {
+      const src = (await window.api.loadLibrary()).sources[0];
+      return JSON.stringify(await window.api.renameSource(src.id, src.name));
+    })()`));
+    cek('ganti nama sumber ke nama yang sama diterima', ganti.ok === true, ganti.error);
+
     await sleep(300);
     cek('tidak ada library.json.tmp tersisa', !fs.existsSync(`${libraryFile}.tmp`));
     cek('library.json.bak dibuat', fs.existsSync(`${libraryFile}.bak`));

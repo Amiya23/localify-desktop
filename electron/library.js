@@ -95,6 +95,17 @@ function migrateCache(cache, legacyRoot) {
   return { version: CACHE_VERSION, sources: [] };
 }
 
+/** Bentuk playlist manual yang disimpan ke disk. */
+function serializePlaylists(playlists) {
+  return (Array.isArray(playlists) ? playlists : []).map((p) => ({
+    id: p.id,
+    name: p.name,
+    kind: p.kind || 'manual',
+    paths: Array.isArray(p.paths) ? p.paths : [],
+    createdAt: p.createdAt
+  }));
+}
+
 function buildCache(sources, playlists) {
   return {
     version: CACHE_VERSION,
@@ -105,14 +116,10 @@ function buildCache(sources, playlists) {
       }
       return { id: s.id, path: s.path, name: s.name, addedAt: s.addedAt, tracks };
     }),
-    /* Playlist manual: pilihan lagu lintas folder, disimpan sebagai path. */
-    playlists: (Array.isArray(playlists) ? playlists : []).map((p) => ({
-      id: p.id,
-      name: p.name,
-      kind: p.kind || 'manual',
-      paths: Array.isArray(p.paths) ? p.paths : [],
-      createdAt: p.createdAt
-    }))
+    /* Salinan playlist manual untuk versi lama yang belum mengenal
+     * playlists.json (supaya downgrade tidak kehilangan playlist). Sumber
+     * kebenarannya playlists.json. */
+    playlists: serializePlaylists(playlists)
   };
 }
 
@@ -171,6 +178,7 @@ module.exports = {
   flattenTracks,
   migrateCache,
   buildCache,
+  serializePlaylists,
   sourceStats,
   formatTotalDuration,
   hydrateCache

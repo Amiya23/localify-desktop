@@ -4,7 +4,8 @@ export const SORT_MODES = [
   { id: 'artist', label: 'Artis' },
   { id: 'album', label: 'Album' },
   { id: 'duration', label: 'Durasi' },
-  { id: 'year', label: 'Tahun' }
+  { id: 'year', label: 'Tahun' },
+  { id: 'added', label: 'Ditambahkan' }
 ];
 
 const text = (v) => String(v ?? '').toLocaleLowerCase('id');
@@ -32,6 +33,8 @@ export function sortTracks(tracks, mode = 'title', direction = 'asc') {
         return num(a.duration) - num(b.duration);
       case 'year':
         return num(a.year) - num(b.year);
+      case 'added':
+        return num(a.addedAt || a.mtimeMs) - num(b.addedAt || b.mtimeMs);
       case 'title':
       default:
         return text(a.title).localeCompare(text(b.title), 'id');
