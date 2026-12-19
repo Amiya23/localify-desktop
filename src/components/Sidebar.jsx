@@ -136,15 +136,13 @@ export function Sidebar({
                   )}
                 </div>
               </button>
-              {s.missing && (
-                <button
-                  className="side-del side-relocate"
-                  title={`Cari lokasi baru folder "${s.name}"`}
-                  onClick={() => onRelocateSource(s)}
-                >
-                  <IconFolder size={14} />
-                </button>
-              )}
+              <button
+                className={`side-del side-relocate ${s.missing ? 'is-missing' : ''}`}
+                title={s.missing ? `Cari lokasi baru folder "${s.name}"` : `Ganti lokasi folder "${s.name}"`}
+                onClick={() => onRelocateSource(s)}
+              >
+                <IconFolder size={14} />
+              </button>
               <RowActions
                 kind="source"
                 name={s.name}

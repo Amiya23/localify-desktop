@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('api', {
   deletePlaylist: (id) => ipcRenderer.invoke('playlist:delete', id),
   addToPlaylist: (id, paths) => ipcRenderer.invoke('playlist:addTracks', id, paths),
   removeFromPlaylist: (id, paths) => ipcRenderer.invoke('playlist:removeTracks', id, paths),
+  undoRemoveFromPlaylist: (id) => ipcRenderer.invoke('playlist:undoRemove', id),
   movePlaylistTrack: (id, fromPath, targetPath, placement) =>
     ipcRenderer.invoke('playlist:moveTrack', id, fromPath, targetPath, placement),
   playlistTracks: (id) => ipcRenderer.invoke('playlist:tracks', id),

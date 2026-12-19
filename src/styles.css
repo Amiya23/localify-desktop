@@ -423,12 +423,18 @@ input {
   color: #f0a35e;
 }
 .side-relocate {
-  opacity: 1;
-  color: #f0a35e;
   display: grid;
   place-items: center;
 }
 .side-relocate:hover {
+  background: #2f2f2f;
+  color: #fff;
+}
+.side-relocate.is-missing {
+  opacity: 1;
+  color: #f0a35e;
+}
+.side-relocate.is-missing:hover {
   background: rgba(240, 163, 94, 0.18);
   color: #f0a35e;
 }
@@ -1323,6 +1329,24 @@ input {
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
   animation: toastIn 0.2s ease;
 }
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.toast-action {
+  color: var(--red);
+  font-weight: 700;
+  font-size: 13px;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+.toast-action:hover {
+  text-decoration: underline;
+}
+:root[data-theme='light'] .toast-action {
+  color: var(--red-pressed);
+}
 @keyframes toastIn {
   from { opacity: 0; transform: translate(-50%, 8px); }
   to { opacity: 1; transform: translate(-50%, 0); }
@@ -1682,8 +1706,12 @@ input {
 }
 
 /* folder hilang: oranye yang lebih gelap supaya terbaca di latar terang */
-:root[data-theme='light'] .side-missing,
-:root[data-theme='light'] .side-relocate,
 :root[data-theme='light'] .side-relocate:hover {
+  background: #dcdce0;
+  color: #121214;
+}
+:root[data-theme='light'] .side-missing,
+:root[data-theme='light'] .side-relocate.is-missing,
+:root[data-theme='light'] .side-relocate.is-missing:hover {
   color: #9a4f0b;
 }

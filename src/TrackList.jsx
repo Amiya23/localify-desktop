@@ -32,7 +32,6 @@ const TrackRow = memo(function TrackRow({
   showIndex,
   onPlay,
   onToggleFav,
-  onReveal,
   onContextMenu,
   drag,
   dragging,
@@ -103,9 +102,12 @@ const TrackRow = memo(function TrackRow({
               className="icon-btn"
               onClick={(e) => {
                 e.stopPropagation();
-                onReveal(t);
+                if (!onContextMenu) return;
+                const r = e.currentTarget.getBoundingClientRect();
+                onContextMenu(t, r.left, r.bottom + 4);
               }}
-              title="Buka di Explorer"
+              title="Lainnya"
+              aria-haspopup="menu"
             >
               <IconMore size={16} />
             </button>
@@ -178,7 +180,6 @@ export function TrackTable({
   favorites,
   onPlay,
   onToggleFav,
-  onReveal,
   onContextMenu,
   scrollRoot,
   onReorder,
@@ -256,7 +257,6 @@ export function TrackTable({
             showIndex={showIndex}
             onPlay={onPlay}
             onToggleFav={onToggleFav}
-            onReveal={onReveal}
             onContextMenu={onContextMenu}
             drag={drag}
             dragging={dragId === t.id}

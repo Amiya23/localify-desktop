@@ -109,6 +109,8 @@ let libraryLoaded = false;
 
 /** Folder yang dipilih user lewat dialog (pathKey) — syarat sebelum dipindai. */
 const approvedRoots = new Set();
+/** Snapshot pengeluaran lagu terakhir dari playlist manual (untuk "Batalkan"). */
+let lastRemoval = null;
 
 function sendToRenderer(channel, payload) {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -809,8 +811,31 @@ ipcMain.handle('playlist:removeTracks', async (_e, id, paths) => {
   const next = removeTracksFromPlaylist(target, list);
   const removed = target.paths.length - next.paths.length;
   playlists = playlists.map((p) => (p.id === id ? next : p));
-  if (removed) await saveCache();
+  if (removed) {
+    /* Simpan isi sebelumnya untuk tombol "Batalkan" di toast. */
+    lastRemoval = { playlistId: id, before: target.paths.slice(), after: next.paths.slice() };
+    await saveCache();
+  }
   return { ok: true, removed, playlists: publicPlaylists() };
+});
+
+/* Batalkan pengeluaran terakhir — hanya kalau playlist belum berubah lagi
+   sejak itu, supaya tidak menimpa edit yang lebih baru. Renderer tidak bisa
+   mengirim path sembarang lewat sini: isinya diambil dari snapshot main. */
+ipcMain.handle('playlist:undoRemove', async (_e, id) => {
+  const target = playlists.find((p) => p.id === id);
+  if (!target || !lastRemoval || lastRemoval.playlistId !== id) {
+    return { ok: false, error: 'Tidak ada yang bisa dibatalkan' };
+  }
+  const same =
+    target.paths.length === lastRemoval.after.length &&
+    target.paths.every((p, i) => p === lastRemoval.after[i]);
+  if (!same) return { ok: false, error: 'Playlist sudah berubah sejak itu' };
+  const restored = lastRemoval.before;
+  lastRemoval = null;
+  playlists = playlists.map((p) => (p.id === id ? { ...p, paths: restored } : p));
+  await saveCache();
+  return { ok: true, playlists: publicPlaylists() };
 });
 
 ipcMain.handle('playlist:moveTrack', async (_e, id, fromPath, targetPath, placement) => {

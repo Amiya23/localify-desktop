@@ -99,6 +99,29 @@ module.exports = async function sesi(ctx) {
     const setelahKeluar = await waitFor(ev, `(() => { const t = ${judulBaris}; return t.split(',').length === 3 ? t : null; })()`, 5000);
     cek('lagu dikeluarkan dari playlist', setelahKeluar === 'Delta,Alfa,Charlie', setelahKeluar);
 
+    /* Batalkan lewat tombol di toast: kembali ke posisi semula. */
+    const batal = await ev(`(() => { const b = document.querySelector('.toast-action'); if (!b) return 'tidak ada'; b.click(); return b.textContent; })()`);
+    cek('toast menawarkan "Batalkan"', batal === 'Batalkan', batal);
+    const setelahBatal = await waitFor(ev, `(() => { const t = ${judulBaris}; return t.split(',').length === 4 ? t : null; })()`, 5000);
+    cek('batalkan mengembalikan lagu ke posisi semula', setelahBatal === 'Delta,Alfa,Bravo,Charlie', setelahBatal);
+    const lagi = await ev(menuLagu('Bravo', 'Keluarkan dari "Edit"'));
+    cek('keluarkan lagi setelah batal', lagi === 'ok', lagi);
+    await waitFor(ev, `(() => { const t = ${judulBaris}; return t.split(',').length === 3 ? t : null; })()`, 5000);
+
+    /* Tombol ⋯ membuka menu yang sama dengan klik kanan. */
+    const lainnya = await ev(`(async () => {
+      document.querySelector('.track-row .track-actions button[title="Lainnya"]').click();
+      await new Promise((r) => setTimeout(r, 50));
+      const items = [...document.querySelectorAll('.ctx-item')].map((b) => b.textContent);
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      return items.includes('Buka di Explorer') && items.includes('Naikkan') ? 'ok' : items.join(' | ');
+    })()`);
+    cek('tombol ⋯ membuka menu lagu', lainnya === 'ok', lainnya);
+    cek(
+      'tombol "Ganti lokasi" tersedia untuk folder yang masih ada',
+      (await ev(`!!document.querySelector('.side-relocate:not(.is-missing)')`)) === true
+    );
+
     cek('menu naik dinonaktifkan untuk lagu teratas', (await ev(menuLagu('Delta', 'Naikkan'))) === 'item nonaktif');
     await ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) || window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) || true`);
 
@@ -172,7 +195,7 @@ module.exports = async function sesi(ctx) {
   fs.renameSync(path.join(musik, '01 - Alfa.wav'), path.join(musik, 'Alfa (remaster).wav'));
   await ctx.buka(data, async ({ ev }) => {
     await waitFor(ev, `document.querySelectorAll('.side-row').length > 0 ? 'ok' : null`, 20000);
-    await ev(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', ctrlKey: true })) || true`);
+    /* Tanpa Ctrl+R: aplikasi memindai ulang sendiri di latar saat start. */
     const baru = await waitFor(
       ev,
       `(async () => {
@@ -182,7 +205,7 @@ module.exports = async function sesi(ctx) {
       })()`,
       15000
     );
-    cek('rename terdeteksi saat scan ulang', !!baru && baru !== ids.Alfa, baru);
+    cek('rename saat aplikasi tertutup terdeteksi otomatis saat start', !!baru && baru !== ids.Alfa, baru);
     await sleep(800);
     const st = readState();
     cek('rename: favorit pindah ke id baru', st.favorites.includes(baru) && !st.favorites.includes(ids.Alfa), js(st.favorites));
@@ -239,6 +262,28 @@ module.exports = async function sesi(ctx) {
     await ev(`${bukaSidebar('Disukai')} || true`);
     const fav = await waitFor(ev, `(() => { const t = ${judulBaris}; return t ? t : null; })()`, 5000);
     cek('halaman "Disukai" menampilkan Alfa', fav === 'Alfa', fav);
+  });
+
+  /* ---------------- file rusak dilewati saat diputar ---------------- */
+  const rusakDir = path.join(ctx.root, 'music-rusak');
+  fs.mkdirSync(rusakDir, { recursive: true });
+  fs.writeFileSync(path.join(rusakDir, '01 - Rusak.wav'), Buffer.from('ini bukan audio sama sekali'.repeat(50)));
+  buatWav(path.join(rusakDir, '02 - Utuh.wav'), 3);
+  await ctx.buka(ctx.userData('sesi-rusak'), async ({ ev }) => {
+    await ev(api(`window.api.scanLibrary(${js(rusakDir)})`));
+    await ev('location.reload(), true');
+    await waitFor(ev, `document.querySelectorAll('.side-row').length > 0 ? 'ok' : null`, 20000);
+    await ev(`${bukaSidebar('music-rusak')} || true`);
+    await waitFor(ev, `(() => { const t = ${judulBaris}; return t === 'Rusak,Utuh' ? t : null; })()`, 10000);
+    await ev(`(() => {
+      const row = [...document.querySelectorAll('.track-row')].find((r) => r.querySelector('.track-name')?.textContent === 'Rusak');
+      row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      return true;
+    })()`);
+    const lanjut = await waitFor(ev, `document.querySelector('.player-title')?.textContent === 'Utuh' ? 'Utuh' : null`, 10000);
+    cek('file rusak dilewati, lanjut ke lagu berikutnya', lanjut === 'Utuh', lanjut);
+    const pesan = await ev(`(document.querySelector('.toast') || {}).textContent || ''`);
+    cek('toast menyebut file yang dilewati', /Rusak/.test(pesan) && /lanjut/.test(pesan), pesan);
   });
 
   return lapor;
