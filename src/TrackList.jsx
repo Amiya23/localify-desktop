@@ -2,6 +2,7 @@ import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { IconPlay, IconHeart, IconMore, IconMusic } from './Icons.jsx';
 import { fmtTime } from './Player.jsx';
 import { visibleRange } from './virtualRange.mjs';
+import { trackKeyAction } from './trackKeys.mjs';
 
 /* Di atas jumlah ini daftar divirtualisasi: hanya baris yang terlihat yang
  * dirender. Daftar pendek tetap dirender penuh (lebih sederhana, dan Ctrl+F
@@ -35,10 +36,19 @@ const TrackRow = memo(function TrackRow({
   onContextMenu,
   drag,
   dragging,
-  dropMark
+  dropMark,
+  focusable,
+  onFocusRow
 }) {
   return (
     <div
+      data-id={t.id}
+      role="listitem"
+      tabIndex={focusable ? 0 : -1}
+      aria-label={`${t.title} – ${t.artist}`}
+      onFocus={(e) => {
+        if (e.target === e.currentTarget) onFocusRow(t.id);
+      }}
       className={`track-row ${playing ? 'playing' : ''} ${dragging ? 'dragging' : ''} ${
         dropMark ? `drop-${dropMark}` : ''
       }`}
@@ -183,10 +193,16 @@ export function TrackTable({
   onContextMenu,
   scrollRoot,
   onReorder,
+  onRemove,
   showAlbum = true,
   showIndex = true
 }) {
   const listRef = useRef(null);
+  /* Baris yang menerima Tab (roving tabindex): hanya satu baris yang bisa
+   * di-Tab, sisanya lewat panah. Disimpan per id supaya tetap benar setelah
+   * daftar diurutkan ulang. */
+  const [focusId, setFocusId] = useState(null);
+  const keyboardMove = useRef(false);
   const [dragId, setDragId] = useState(null);
   const [drop, setDrop] = useState(null); // { id, placement }
   const dragTrack = useRef(null);
@@ -231,6 +247,66 @@ export function TrackTable({
   const virtual = !!scrollRoot && tracks.length > VIRTUALIZE_AFTER;
   const { start, end, rowHeight } = useVirtualRows(tracks.length, scrollRoot, listRef, virtual);
   const visible = virtual ? tracks.slice(start, end) : tracks;
+  const focusIndex = Math.max(0, focusId ? tracks.findIndex((t) => t.id === focusId) : 0);
+  const tabId = tracks.length ? tracks[Math.min(focusIndex, tracks.length - 1)].id : null;
+
+  /* Fokus pindah lewat keyboard: fokuskan barisnya. Kalau baris itu belum
+   * dirender (daftar virtual), gulir dulu; efek ini jalan lagi setelah
+   * rentang baris berubah. */
+  useLayoutEffect(() => {
+    if (!keyboardMove.current || !focusId) return;
+    const list = listRef.current;
+    if (!list) return;
+    const el = list.querySelector(`[data-id="${CSS.escape(focusId)}"]`);
+    if (el) {
+      keyboardMove.current = false;
+      el.focus();
+      return;
+    }
+    const root = scrollRoot && scrollRoot.current;
+    const index = tracks.findIndex((t) => t.id === focusId);
+    if (!root || index === -1) {
+      keyboardMove.current = false;
+      return;
+    }
+    const listTop = list.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop;
+    root.scrollTop = listTop + index * rowHeight - root.clientHeight / 2;
+  }, [focusId, start, end, tracks, scrollRoot, rowHeight]);
+
+  const onKeyDown = (e) => {
+    /* Hanya saat fokus di baris itu sendiri, bukan di tombol hati / ⋯. */
+    const row = e.target;
+    if (!row.classList || !row.classList.contains('track-row')) return;
+    const index = tracks.findIndex((t) => t.id === row.dataset.id);
+    const action = trackKeyAction(e, {
+      index,
+      count: tracks.length,
+      canReorder: !!onReorder,
+      canRemove: !!onRemove
+    });
+    if (!action) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const t = tracks[index];
+    if (action.type === 'focus') {
+      keyboardMove.current = true;
+      setFocusId(tracks[action.index].id);
+    } else if (action.type === 'play') {
+      onPlay(t);
+    } else if (action.type === 'remove') {
+      /* Fokus pindah ke baris berikutnya (atau sebelumnya kalau terakhir). */
+      const neighbor = tracks[index + 1] || tracks[index - 1];
+      keyboardMove.current = !!neighbor;
+      setFocusId(neighbor ? neighbor.id : null);
+      onRemove(t);
+    } else if (action.type === 'move') {
+      keyboardMove.current = true;
+      onReorder(t, tracks[action.targetIndex], action.placement);
+    } else if (action.type === 'menu' && onContextMenu) {
+      const r = row.getBoundingClientRect();
+      onContextMenu(t, r.left + 40, r.top + r.height / 2);
+    }
+  };
   const listStyle = virtual
     ? { paddingTop: start * rowHeight, paddingBottom: (tracks.length - end) * rowHeight }
     : undefined;
@@ -244,7 +320,7 @@ export function TrackTable({
         <span>Tahun</span>
         <span style={{ textAlign: 'right' }}>Durasi</span>
       </div>
-      <div className="track-list" ref={listRef} style={listStyle}>
+      <div className="track-list" ref={listRef} style={listStyle} role="list" onKeyDown={onKeyDown}>
         {visible.map((t, i) => (
           <TrackRow
             key={t.id}
@@ -261,6 +337,8 @@ export function TrackTable({
             drag={drag}
             dragging={dragId === t.id}
             dropMark={drop && drop.id === t.id ? drop.placement : null}
+            focusable={t.id === tabId}
+            onFocusRow={setFocusId}
           />
         ))}
       </div>

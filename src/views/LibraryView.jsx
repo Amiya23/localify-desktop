@@ -33,7 +33,8 @@ export function LibraryView({
   scrollRoot,
   onPlay,
   onPlayShuffled,
-  onReorder
+  onReorder,
+  onRemove
 }) {
   const { albumFilter, playlistFilter } = filter;
   const { eyebrow, title } = heading({ ...filter, sources, playlists });
@@ -105,6 +106,7 @@ export function LibraryView({
           scrollRoot={scrollRoot}
           tracks={tracks}
           onReorder={onReorder}
+          onRemove={onRemove}
           onPlay={(t) => onPlay(t, tracks)}
         />
       </div>

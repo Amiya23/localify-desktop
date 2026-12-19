@@ -274,7 +274,6 @@ module.exports = async function fase25(ctx) {
       await ev(tutupDialog);
       await waitFor(ev, `!document.querySelector('.dialog')`, 3000);
 
-      await ev(`(() => { window.confirm = () => true; return true; })()`);
       const hapus = await ev(
         `(() => {
           const b = [...document.querySelectorAll('button.side-del')]
@@ -285,6 +284,19 @@ module.exports = async function fase25(ctx) {
         })()`
       );
       cek('tombol hapus playlist folder bisa diklik', hapus === true);
+      const konfirmasi = await waitFor(
+        ev,
+        `(() => {
+          const d = document.querySelector('.dialog[role="alertdialog"]');
+          if (!d || document.activeElement.textContent !== 'Batal') return null;
+          return JSON.stringify({ fokus: document.activeElement.textContent, judul: d.querySelector('.dialog-title').textContent });
+        })()`,
+        3000
+      );
+      const k = konfirmasi ? JSON.parse(konfirmasi) : {};
+      cek('hapus memakai dialog konfirmasi aplikasi', k.judul === 'Hapus playlist folder?', k.judul);
+      cek('fokus awal dialog hapus di "Batal"', k.fokus === 'Batal', k.fokus);
+      await ev(`document.querySelector('.dialog [data-confirm]').click(), true`);
       const kosong = await waitFor(
         ev,
         `(() => [...document.querySelectorAll('.side-title')].some(x => x.textContent === ${JSON.stringify(
