@@ -16,6 +16,7 @@ import {
 import { playlistNameError } from './playlistName.mjs';
 import { nextTheme, resolveTheme } from './theme.mjs';
 import { NameDialog } from './NameDialog.jsx';
+import { ConfirmDialog } from './ConfirmDialog.jsx';
 import { createPersister } from './persist.mjs';
 import { useSleepTimer } from './hooks/useSleepTimer.js';
 import { useLyrics } from './hooks/useLyrics.js';
@@ -65,6 +66,18 @@ export default function App() {
   const [ctxMenu, setCtxMenu] = useState({ open: false, x: 0, y: 0, track: null });
   /* Dialog nama — pengganti window.prompt yang tidak ada di Electron. */
   const [nameDialog, setNameDialog] = useState(null);
+  /* Dialog konfirmasi — pengganti window.confirm(). */
+  const [confirmDialog, setConfirmDialog] = useState(null);
+  const askConfirm = useCallback(
+    (opts) => new Promise((resolve) => setConfirmDialog({ ...opts, resolve })),
+    []
+  );
+  const answerConfirm = useCallback((yes) => {
+    setConfirmDialog((d) => {
+      if (d) d.resolve(yes);
+      return null;
+    });
+  }, []);
 
   /* ---------------- pemutar ---------------- */
   const [current, setCurrent] = useState(null);
@@ -353,7 +366,11 @@ export default function App() {
 
   const removeSource = useCallback(
     async (src) => {
-      const ok = window.confirm(`Hapus playlist "${src.name}" dari Localify?\n\nFile lagu di disk TIDAK dihapus.`);
+      const ok = await askConfirm({
+        title: 'Hapus playlist folder?',
+        message: `"${src.name}" akan dihapus dari Localify.`,
+        detail: 'File lagu di disk tidak dihapus. Folder bisa ditambahkan lagi kapan saja.'
+      });
       if (!ok) return;
       const res = await window.api.removeSource(src.id);
       if (res && res.ok) {
@@ -369,7 +386,7 @@ export default function App() {
         showToast((res && res.error) || 'Gagal menghapus playlist');
       }
     },
-    [applyLibrary, folder, sourceFilter, showToast]
+    [applyLibrary, folder, sourceFilter, showToast, askConfirm]
   );
 
   /* Folder playlist dipindah di luar aplikasi: pilih lokasi barunya. Lagu,
@@ -481,7 +498,11 @@ export default function App() {
 
   const deleteManualPlaylist = useCallback(
     async (pl) => {
-      const ok = window.confirm(`Hapus playlist "${pl.name}"?\n\nFile lagu di disk TIDAK dihapus.`);
+      const ok = await askConfirm({
+        title: 'Hapus playlist?',
+        message: `Playlist "${pl.name}" akan dihapus.`,
+        detail: 'File lagu di disk tidak dihapus.'
+      });
       if (!ok) return;
       const res = await window.api.deletePlaylist(pl.id);
       if (res && res.ok) {
@@ -492,7 +513,7 @@ export default function App() {
         showToast((res && res.error) || 'Gagal menghapus playlist');
       }
     },
-    [playlistFilter, refreshPlaylists, showToast]
+    [playlistFilter, refreshPlaylists, showToast, askConfirm]
   );
 
   const addTrackToPlaylist = useCallback(
@@ -970,7 +991,7 @@ export default function App() {
   useEffect(() => {
     const onKey = (e) => {
       /* Dialog nama terbuka: jangan biarkan shortcut global ikut jalan. */
-      if (nameDialog) return;
+      if (nameDialog || confirmDialog) return;
       if (e.target && ['INPUT', 'TEXTAREA'].includes(e.target.tagName)) {
         if (e.key === 'Escape') e.target.blur();
         return;
@@ -1001,7 +1022,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [nameDialog, togglePlay, rescan, goNext, goPrev]);
+  }, [nameDialog, confirmDialog, togglePlay, rescan, goNext, goPrev]);
 
   const toggleFav = useCallback((track) => {
     setFavorites((f) => (f.includes(track.id) ? f.filter((x) => x !== track.id) : [...f, track.id]));
@@ -1109,6 +1130,15 @@ export default function App() {
      * lagunya: posisi lagu di playlist dibaca dari ref saat menu dibuka, dan
      * bisa berubah walau lagunya sama (mis. setelah "Batalkan"). */
   }, [ctxMenu, view, playlistFilter, favSet, playTrack, playNext, addToQueue, toggleFav, revealTrack, playlists, addTrackToPlaylist, newPlaylistWith, moveInPlaylist, removeFromPlaylist]);
+
+  /* Tombol Delete di halaman playlist manual. */
+  const removeFromOpenPlaylist = useCallback(
+    (track) => {
+      const pl = playlists.find((p) => p.id === playlistFilter);
+      if (pl) removeFromPlaylist(pl, track);
+    },
+    [playlists, playlistFilter, removeFromPlaylist]
+  );
 
   /* Tarik-lepas di halaman playlist manual. */
   const reorderOpenPlaylist = useCallback(
@@ -1378,6 +1408,7 @@ export default function App() {
                 onPlay={playTrack}
                 onPlayShuffled={playShuffled}
                 onReorder={playlistFilter ? reorderOpenPlaylist : undefined}
+                onRemove={playlistFilter ? removeFromOpenPlaylist : undefined}
               />
             )}
           </div>
@@ -1461,6 +1492,16 @@ export default function App() {
         confirmLabel={nameDialog ? nameDialog.confirmLabel : 'Simpan'}
         onSubmit={submitNameDialog}
         onCancel={closeNameDialog}
+      />
+
+      <ConfirmDialog
+        open={!!confirmDialog}
+        title={confirmDialog ? confirmDialog.title : ''}
+        message={confirmDialog ? confirmDialog.message : ''}
+        detail={confirmDialog ? confirmDialog.detail : ''}
+        confirmLabel={confirmDialog?.confirmLabel || 'Hapus'}
+        onConfirm={() => answerConfirm(true)}
+        onCancel={() => answerConfirm(false)}
       />
 
       {toast && (
