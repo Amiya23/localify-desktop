@@ -1,102 +1,65 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import {
-  IconHome,
-  IconSearch,
-  IconLibrary,
-  IconPlay,
-  IconPause,
-  IconPrev,
-  IconNext,
-  IconShuffle,
-  IconRepeat,
-  IconRepeatOne,
-  IconHeart,
-  IconVolume,
-  IconVolumeLow,
-  IconVolumeMute,
-  IconQueue,
-  IconFolder,
-  IconRefresh,
-  IconSun,
-  IconMoon,
-  IconMusic,
-  IconClose,
-  IconClock,
-  IconDisc,
-  IconMic,
-  IconLyrics,
-  IconMinimize,
-  IconMaximize,
-  IconRestore,
-  IconWindowClose,
-  IconChevronLeft
-} from './Icons.jsx';
-import { Slider, fmtTime } from './Player.jsx';
-import { TrackTable, TrackCard, Section } from './TrackList.jsx';
-import { createSleepTimer, formatCountdown, SLEEP_TIMER_OPTIONS, restoreSleepState } from './sleepTimer.mjs';
-import { sortTracks, SORT_MODES } from './sortTracks.mjs';
+import { IconMusic, IconFolder, IconSearch, IconClose } from './Icons.jsx';
+import { sortTracks } from './sortTracks.mjs';
 import { ContextMenu } from './ContextMenu.jsx';
-import { formatTotalDuration } from './playlistStats.mjs';
-import { reorderIds, queueAfterPlayNext } from './queueOrder.mjs';
+import {
+  reorderIds,
+  queueAfterPlayNext,
+  shuffleIds,
+  appendUnique,
+  unshuffledQueue
+} from './queueOrder.mjs';
 import { playlistNameError } from './playlistName.mjs';
-import { parseLrc, activeLineIndex } from './lrc.mjs';
-import { LyricScroller } from './LyricScroller.jsx';
 import { nextTheme, resolveTheme } from './theme.mjs';
 import { NameDialog } from './NameDialog.jsx';
+import { createPersister } from './persist.mjs';
+import { useSleepTimer } from './hooks/useSleepTimer.js';
+import { useLyrics } from './hooks/useLyrics.js';
+import { useMediaSession } from './hooks/useMediaSession.js';
+import { TitleBar } from './components/TitleBar.jsx';
+import { Sidebar } from './components/Sidebar.jsx';
+import { QueuePanel } from './components/QueuePanel.jsx';
+import { LyricsPanel } from './components/LyricsPanel.jsx';
+import { PlayerBar } from './components/PlayerBar.jsx';
+import { HomeView } from './views/HomeView.jsx';
+import { SearchView } from './views/SearchView.jsx';
+import { LibraryView } from './views/LibraryView.jsx';
 
-const sleepTimer = createSleepTimer();
+const REPEAT_NEXT = { off: 'all', all: 'one', one: 'off' };
+const TOAST_MS = 2200;
 
-function greeting() {
-  const h = new Date().getHours();
-  if (h < 11) return 'Selamat pagi';
-  if (h < 15) return 'Selamat siang';
-  if (h < 19) return 'Selamat sore';
-  return 'Selamat malam';
-}
-
-function Art({ src, className = '', fallbackSize = 40 }) {
-  return (
-    <div className={className}>
-      {src ? (
-        <img src={src} alt="" draggable={false} />
-      ) : (
-        <IconMusic size={fallbackSize} />
-      )}
-    </div>
-  );
-}
+const lower = (v) => String(v ?? '').toLowerCase();
 
 export default function App() {
-  /* ---------------- state ---------------- */
+  /* ---------------- library ---------------- */
   const [tracks, setTracks] = useState([]);
   const [sources, setSources] = useState([]);
   const [playlists, setPlaylists] = useState([]);
-  const [playlistFilter, setPlaylistFilter] = useState(null);
-  /* id playlist -> daftar id track, urut sesuai isi playlist */
+  /* id playlist manual -> daftar id track, urut sesuai isi playlist */
   const [playlistIds, setPlaylistIds] = useState(() => new Map());
   const [folder, setFolder] = useState('');
   const [loading, setLoading] = useState(true);
   const [progress, setProgress] = useState(null);
+
+  /* ---------------- tampilan ---------------- */
   const [view, setView] = useState('home');
   const [query, setQuery] = useState('');
   const [queueOpen, setQueueOpen] = useState(false);
-  const [sleepOpen, setSleepOpen] = useState(false);
-  const [sleepDeadline, setSleepDeadline] = useState(null);
-  const [sleepAtEnd, setSleepAtEnd] = useState(false);
-  const [sleepRemaining, setSleepRemaining] = useState(null);
+  const [lyricsOpen, setLyricsOpen] = useState(false);
   const [toast, setToast] = useState('');
   const [maximized, setMaximized] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const [albumFilter, setAlbumFilter] = useState('all');
   const [sourceFilter, setSourceFilter] = useState('all');
+  const [playlistFilter, setPlaylistFilter] = useState(null);
   const [favOnly, setFavOnly] = useState(false);
   const [sortMode, setSortMode] = useState('title');
   const [sortDir, setSortDir] = useState('asc');
   const [ctxMenu, setCtxMenu] = useState({ open: false, x: 0, y: 0, track: null });
-  const [dragId, setDragId] = useState(null);
   /* Dialog nama — pengganti window.prompt yang tidak ada di Electron. */
   const [nameDialog, setNameDialog] = useState(null);
 
+  /* ---------------- pemutar ---------------- */
   const [current, setCurrent] = useState(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [shuffle, setShuffle] = useState(false);
@@ -105,27 +68,26 @@ export default function App() {
   const [muted, setMuted] = useState(false);
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
-  /* lirik: baris terparsing + status pencarian file */
-  const [lyricLines, setLyricLines] = useState([]);
-  const [lyricState, setLyricState] = useState('idle');
+  const [playQueue, setPlayQueue] = useState([]); // urutan id yang akan diputar
 
+  /* ---------------- preferensi ---------------- */
   const [favorites, setFavorites] = useState([]);
   const [theme, setTheme] = useState('dark');
-  /* Panel lirik di atas player bawah (gaya Spotify), dibuka dari tombol Lirik. */
-  const [lyricsOpen, setLyricsOpen] = useState(false);
-  const [playQueue, setPlayQueue] = useState([]); // ordered ids of active context
+  const [hydrated, setHydrated] = useState(false);
 
   const audioRef = useRef(null);
   const urlCache = useRef(new Map());
   const scrollRef = useRef(null);
-  const [hydrated, setHydrated] = useState(false);
+  const toastTimer = useRef(0);
   const lastTrackIdRef = useRef(null);
   const baseQueueRef = useRef([]); // urutan asli sebelum diacak
   const currentIdRef = useRef(null);
   const filteredTracksRef = useRef([]);
-  const shuffleReadyRef = useRef(false);
+  const playTokenRef = useRef(0);
 
-  /* ---- jaga id lagu aktif di ref agar toggle acak pakai nilai terbaru ---- */
+  const [persister] = useState(() => createPersister((patch) => window.api.writeState(patch)));
+  const persist = persister.persist;
+
   useEffect(() => {
     currentIdRef.current = current ? current.id : null;
   }, [current]);
@@ -135,59 +97,38 @@ export default function App() {
 
   const showToast = useCallback((msg) => {
     setToast(msg);
-    window.clearTimeout(showToast._t);
-    showToast._t = window.setTimeout(() => setToast(''), 2200);
+    window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(''), TOAST_MS);
   }, []);
 
-  const startSleepTimer = useCallback((minutes, silent = false) => {
-    const deadline = sleepTimer.start(minutes, () => {
-      const audio = audioRef.current;
-      if (audio) audio.pause();
-      setSleepDeadline(null);
-      setSleepRemaining(null);
-      setSleepAtEnd(false);
-      window.api.patchState({ sleep: null });
-      showToast('Sleep timer selesai — musik dijeda');
-    });
-    setSleepAtEnd(false);
-    setSleepDeadline(deadline);
-    setSleepRemaining(deadline - Date.now());
-    setSleepOpen(false);
-    window.api.patchState({ sleep: { deadline, atEnd: false } });
-    if (!silent) showToast(`Sleep timer ${minutes} menit aktif`);
-  }, [showToast]);
+  const sleep = useSleepTimer({ audioRef, showToast });
+  const { lyricLines, lyricState, activeLyric } = useLyrics(current, time);
 
-  const startSleepAtEnd = useCallback(() => {
-    sleepTimer.cancel();
-    setSleepDeadline(null);
-    setSleepRemaining(null);
-    setSleepAtEnd(true);
-    setSleepOpen(false);
-    window.api.patchState({ sleep: { deadline: null, atEnd: true } });
-    showToast('Musik dijeda setelah lagu ini selesai');
-  }, [showToast]);
-
-  const cancelSleepTimer = useCallback(() => {
-    sleepTimer.cancel();
-    setSleepDeadline(null);
-    setSleepRemaining(null);
-    setSleepAtEnd(false);
-    setSleepOpen(false);
-    window.api.patchState({ sleep: null });
-    showToast('Sleep timer dibatalkan');
-  }, [showToast]);
+  /* ---------------- persistensi ---------------- */
+  /* Simpan perubahan yang tertunda saat aplikasi keluar / halaman dimuat ulang. */
+  useEffect(() => {
+    const off = window.api.onFlushRequest(() => persister.flush());
+    const onUnload = () => {
+      persister.flush();
+    };
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      off();
+      window.removeEventListener('beforeunload', onUnload);
+    };
+  }, [persister]);
 
   useEffect(() => {
-    if (!sleepDeadline) return undefined;
-    const update = () => {
-      const remaining = Math.max(0, sleepDeadline - Date.now());
-      setSleepRemaining(remaining);
-      if (remaining === 0) setSleepDeadline(null);
-    };
-    const id = window.setInterval(update, 1000);
-    update();
-    return () => window.clearInterval(id);
-  }, [sleepDeadline]);
+    document.documentElement.setAttribute('data-theme', theme);
+    if (hydrated) persist({ theme });
+  }, [theme, hydrated, persist]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    persist({ favorites, volume, shuffle, repeat, folder, sortMode, sortDir });
+  }, [hydrated, favorites, volume, shuffle, repeat, folder, sortMode, sortDir, persist]);
+
+  useEffect(() => window.api.onWindowState((s) => setMaximized(!!s.maximized)), []);
 
   useEffect(() => {
     window.api.reportPlaybackState({
@@ -197,105 +138,27 @@ export default function App() {
     });
   }, [current, isPlaying]);
 
-  /* ---------------- persistence ---------------- */
-  useEffect(() => {
-    (async () => {
-      try {
-        const st = (await window.api.readState()) || {};
-        setTheme(resolveTheme(st.theme, window.matchMedia('(prefers-color-scheme: light)').matches));
-        if (Array.isArray(st.favorites)) setFavorites(st.favorites);
-        if (typeof st.volume === 'number') setVolume(st.volume);
-        if (typeof st.shuffle === 'boolean') setShuffle(st.shuffle);
-        if (typeof st.repeat === 'string') setRepeat(st.repeat);
-        if (typeof st.folder === 'string' && st.folder) setFolder(st.folder);
-        if (st.lastTrackId) lastTrackIdRef.current = st.lastTrackId;
-        if (typeof st.sortMode === 'string') setSortMode(st.sortMode);
-        if (st.sortDir === 'asc' || st.sortDir === 'desc') setSortDir(st.sortDir);
-        /* Pulihkan sleep timer yang masih berjalan sebelum app ditutup. */
-        const sleep = restoreSleepState(st.sleep);
-        if (sleep.active && sleep.atEnd) {
-          setSleepAtEnd(true);
-        } else if (sleep.active) {
-          startSleepTimer(sleep.minutes, true);
-        }
-        /* Muat semua playlist tersimpan. Migrasi folder lama hanya boleh
-         * terjadi kalau library.json memang belum pernah ada — kalau user
-         * sudah pernah memakai app ini lalu menghapus semua playlist,
-         * `st.folder` yang tersisa tidak boleh menghidupkannya lagi. */
-        const lib = await loadLibrary();
-        const hasSources = lib && lib.ok && Array.isArray(lib.sources) && lib.sources.length > 0;
-        const neverMigrated = !(lib && lib.hasCache);
-        if (!hasSources && st.folder && neverMigrated) {
-          await runScan(st.folder, false);
-        } else {
-          if (!hasSources && st.folder) setFolder('');
-          setLoading(false);
-        }
-        setHydrated(true);
-      } catch {
-        setHydrated(true);
-        setLoading(false);
-      }
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const persist = useCallback((patch) => {
-    window.api.readState().then((st) => {
-      window.api.writeState({ ...(st || {}), ...patch });
-    });
-  }, []);
-
-  /* Terapkan tema ke <html> dan simpan pilihan user. */
-  useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
-    if (hydrated) persist({ theme });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [theme, hydrated]);
-
-  const toggleTheme = useCallback(() => {
-    setTheme((t) => nextTheme(t));
-  }, []);
-
-  useEffect(() => {
-    if (!hydrated) return;
-    persist({
-      favorites,
-      volume,
-      shuffle,
-      repeat,
-      folder,
-      sortMode,
-      sortDir
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hydrated, favorites, volume, shuffle, repeat, folder, sortMode, sortDir]);
-
-  useEffect(() => {
-    const off = window.api.onWindowState((s) => setMaximized(!!s.maximized));
-    return off;
-  }, []);
-
   /* ---------------- library ---------------- */
-  const applyLibrary = useCallback((res, notify, added) => {
-    if (!res || !res.ok) return false;
-    if (Array.isArray(res.tracks)) setTracks(res.tracks);
-    if (Array.isArray(res.sources)) setSources(res.sources);
-    if (Array.isArray(res.playlists)) setPlaylists(res.playlists);
-    urlCache.current.clear();
-    setCurrent((cur) => {
-      if (!cur) return cur;
-      const list = res.tracks || [];
-      return list.find((t) => t.id === cur.id) || cur;
-    });
-    if (notify) {
-      if (added) showToast(`Playlist "${added.name}" ditambahkan · ${added.count} lagu`);
-      else showToast(`${(res.tracks || []).length} lagu dimuat`);
-    }
-    return true;
-  }, [showToast]);
+  const applyLibrary = useCallback(
+    (res, notify, added) => {
+      if (!res || !res.ok) return false;
+      if (Array.isArray(res.tracks)) setTracks(res.tracks);
+      if (Array.isArray(res.sources)) setSources(res.sources);
+      if (Array.isArray(res.playlists)) setPlaylists(res.playlists);
+      urlCache.current.clear();
+      if (Array.isArray(res.tracks)) {
+        setCurrent((cur) => (cur ? res.tracks.find((t) => t.id === cur.id) || cur : cur));
+      }
+      if (notify) {
+        if (added) showToast(`Playlist "${added.name}" ditambahkan · ${added.count} lagu`);
+        else showToast(`${(res.tracks || []).length} lagu dimuat`);
+      }
+      return true;
+    },
+    [showToast]
+  );
 
-  /* Pindai folder baru -> jadi playlist baru; folder lama tetap. */
+  /* Pindai folder -> jadi playlist; folder lain tetap. */
   const runScan = useCallback(
     async (root, notify = true, silent = false, name) => {
       if (!root) return false;
@@ -303,10 +166,10 @@ export default function App() {
         setLoading(true);
         setProgress({ done: 0, total: 0 });
       }
-      const off = window.api.onScanProgress((p) => setProgress(p));
+      const off = silent ? null : window.api.onScanProgress((p) => setProgress(p));
       try {
         const res = await window.api.scanLibrary(root, name);
-        if (res.ok) {
+        if (res && res.ok) {
           const src = res.sources && res.sources.find((s) => s.path === res.root);
           const applied = applyLibrary(res, notify, src ? { ...src } : null);
           /* Ingat folder terakhir yang dipindai user untuk tombol "Scan ulang".
@@ -314,13 +177,13 @@ export default function App() {
           if (applied && !silent) setFolder(root);
           return applied;
         }
-        if (!silent) showToast(res.error || 'Gagal memuat library');
+        if (!silent) showToast((res && res.error) || 'Gagal memuat library');
         return false;
       } catch {
         if (!silent) showToast('Gagal memuat library');
         return false;
       } finally {
-        off && off();
+        if (off) off();
         if (!silent) {
           setLoading(false);
           setProgress(null);
@@ -330,13 +193,15 @@ export default function App() {
     [applyLibrary, showToast]
   );
 
-  /* Muat playlist yang sudah tersimpan tanpa memindai ulang. */
+  /* Muat library tersimpan tanpa memindai ulang. */
   const loadLibrary = useCallback(async () => {
     try {
       const res = await window.api.loadLibrary();
       if (res && res.ok) {
         if (Array.isArray(res.tracks)) setTracks(res.tracks);
         if (Array.isArray(res.sources)) setSources(res.sources);
+        /* Dulu tidak diisi: playlist manual hilang dari sidebar setelah restart. */
+        if (Array.isArray(res.playlists)) setPlaylists(res.playlists);
       }
       return res;
     } catch {
@@ -344,26 +209,84 @@ export default function App() {
     }
   }, []);
 
-  /* ---- auto-refresh saat folder berubah (lagu baru ditambah/dihapus) ---- */
+  /* ---- pemuatan awal ---- */
   useEffect(() => {
-    const off = window.api.onLibraryChanged((root) => {
-      if (!root) return;
-      runScan(root, false, true).then((ok) => {
-        if (ok) showToast('Playlist diperbarui');
-      });
-    });
-    return off;
-  }, [runScan, showToast]);
+    (async () => {
+      try {
+        const st = (await window.api.readState()) || {};
+        setTheme(resolveTheme(st.theme, window.matchMedia('(prefers-color-scheme: light)').matches));
+        if (Array.isArray(st.favorites)) setFavorites(st.favorites);
+        if (typeof st.volume === 'number') setVolume(Math.min(1, Math.max(0, st.volume)));
+        if (typeof st.shuffle === 'boolean') setShuffle(st.shuffle);
+        if (REPEAT_NEXT[st.repeat]) setRepeat(st.repeat);
+        if (typeof st.folder === 'string' && st.folder) setFolder(st.folder);
+        if (st.lastTrackId) lastTrackIdRef.current = st.lastTrackId;
+        if (typeof st.sortMode === 'string') setSortMode(st.sortMode);
+        if (st.sortDir === 'asc' || st.sortDir === 'desc') setSortDir(st.sortDir);
+        sleep.restore(st.sleep);
+        /* Migrasi folder lama hanya boleh terjadi kalau library.json memang
+         * belum pernah ada — kalau user sudah pernah memakai app ini lalu
+         * menghapus semua playlist, `st.folder` tidak boleh menghidupkannya. */
+        const lib = await loadLibrary();
+        const hasSources = !!(lib && lib.ok && Array.isArray(lib.sources) && lib.sources.length);
+        const neverMigrated = !(lib && lib.hasCache);
+        if (!hasSources && st.folder && neverMigrated) {
+          await runScan(st.folder, false);
+        } else {
+          if (!hasSources && st.folder) setFolder('');
+          setLoading(false);
+        }
+      } catch {
+        setLoading(false);
+      } finally {
+        setHydrated(true);
+      }
+    })();
+    // Hanya sekali saat aplikasi dimuat.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  /* Tambah folder baru sebagai playlist baru. */
+  /* ---- auto-refresh saat folder berubah (lagu baru ditambah/dihapus) ---- */
+  useEffect(
+    () =>
+      window.api.onLibraryChanged((root) => {
+        if (!root) return;
+        runScan(root, false, true).then((ok) => {
+          if (ok) showToast('Playlist diperbarui');
+        });
+      }),
+    [runScan, showToast]
+  );
+
+  /* ---------------- navigasi ---------------- */
+  const go = useCallback((v) => {
+    setView(v);
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    setScrolled(false);
+  }, []);
+
+  const showLibrary = useCallback(
+    ({ source = 'all', album = 'all', fav = false, playlist = null } = {}) => {
+      setSourceFilter(source);
+      setAlbumFilter(album);
+      setFavOnly(fav);
+      setPlaylistFilter(playlist);
+      go('library');
+    },
+    [go]
+  );
+
+  const openSearch = useCallback(() => {
+    go('search');
+    setTimeout(() => document.getElementById('global-search')?.focus(), 50);
+  }, [go]);
+
   const addFolder = useCallback(async () => {
     const dir = await window.api.pickFolder();
     if (!dir) return;
     await runScan(dir, true);
-    setView('library');
-    setAlbumFilter('all');
-    setSourceFilter('all');
-  }, [runScan]);
+    showLibrary();
+  }, [runScan, showLibrary]);
 
   const removeSource = useCallback(
     async (src) => {
@@ -372,9 +295,7 @@ export default function App() {
       const res = await window.api.removeSource(src.id);
       if (res && res.ok) {
         const nextSources = Array.isArray(res.sources) ? res.sources : [];
-        if (Array.isArray(res.tracks)) setTracks(res.tracks);
-        if (Array.isArray(res.sources)) setSources(res.sources);
-        urlCache.current.clear();
+        applyLibrary(res, false);
         /* Folder aktif tidak boleh menunjuk playlist yang sudah tidak ada:
          * kalau dibiarkan, "Scan ulang" akan memindai ulang folder itu dan
          * menghidupkan kembali playlist yang baru dihapus. */
@@ -385,12 +306,21 @@ export default function App() {
         showToast((res && res.error) || 'Gagal menghapus playlist');
       }
     },
-    [folder, sourceFilter, showToast]
+    [applyLibrary, folder, sourceFilter, showToast]
   );
 
-  /* Ganti nama playlist (folder tetap sama, hanya labelnya). */
+  const allNames = useCallback(
+    ({ exceptSource, exceptPlaylist } = {}) => [
+      ...sources.filter((s) => s.id !== exceptSource).map((s) => s.name),
+      ...playlists.filter((p) => p.id !== exceptPlaylist).map((p) => p.name)
+    ],
+    [sources, playlists]
+  );
+
+  /* Ganti nama playlist folder (folder tetap sama, hanya labelnya). Nama dicek
+   * bentrok lintas kategori karena folder & manual tampil di sidebar yang sama. */
   const renameSource = useCallback(
-    (src) => {
+    (src) =>
       setNameDialog({
         kind: 'rename-source',
         title: 'Ganti nama playlist',
@@ -399,62 +329,47 @@ export default function App() {
         confirmLabel: 'Simpan',
         sourceId: src.id,
         self: src.name,
-        /* Playlist folder & manual tampil di sidebar yang sama, jadi nama
-         * dicek bentrok lintas kategori — bukan hanya sesama folder. */
-        existing: [
-          ...sources.filter((s) => s.id !== src.id).map((s) => s.name),
-          ...playlists.map((p) => p.name)
-        ]
-      });
-    },
-    [sources, playlists]
+        existing: allNames({ exceptSource: src.id })
+      }),
+    [allNames]
   );
 
   /* ---------------- playlist manual ---------------- */
-  /* Navigasi view; didefinisikan lebih awal karena dipakai handler playlist. */
-  const go = useCallback((v) => {
-    setView(v);
-    if (scrollRef.current) scrollRef.current.scrollTop = 0;
-    setScrolled(false);
-  }, []);
-
   const refreshPlaylists = useCallback((res) => {
     if (res && Array.isArray(res.playlists)) setPlaylists(res.playlists);
   }, []);
 
-  const openPlaylist = useCallback(
-    async (pl) => {
-      setPlaylistFilter(pl.id);
-      setSourceFilter('all');
-      setAlbumFilter('all');
-      setFavOnly(false);
-      go('library');
-      const res = await window.api.playlistTracks(pl.id);
-      if (res && res.ok && Array.isArray(res.tracks)) {
-        setPlaylistIds((prev) => {
-          const next = new Map(prev);
-          next.set(pl.id, res.tracks.map((t) => t.id));
-          return next;
-        });
-      }
-    },
-    [go]
+  const loadPlaylistTracks = useCallback(async (id) => {
+    const res = await window.api.playlistTracks(id);
+    if (res && res.ok && Array.isArray(res.tracks)) {
+      setPlaylistIds((prev) => new Map(prev).set(id, res.tracks.map((t) => t.id)));
+    }
+  }, []);
+
+  const openPlaylist = useCallback((pl) => showLibrary({ playlist: pl.id }), [showLibrary]);
+
+  /* Isi playlist dimuat saat dibuka, dan dihitung ulang saat library berubah
+   * (lagu hilang/baru). */
+  useEffect(() => {
+    if (playlistFilter) loadPlaylistTracks(playlistFilter);
+  }, [tracks, playlistFilter, loadPlaylistTracks]);
+
+  const createManualPlaylist = useCallback(
+    () =>
+      setNameDialog({
+        kind: 'create-playlist',
+        title: 'Playlist baru',
+        label: 'Nama playlist',
+        initialValue: 'Playlist Baru',
+        confirmLabel: 'Buat',
+        self: '',
+        existing: allNames()
+      }),
+    [allNames]
   );
 
-  const createManualPlaylist = useCallback(() => {
-    setNameDialog({
-      kind: 'create-playlist',
-      title: 'Playlist baru',
-      label: 'Nama playlist',
-      initialValue: 'Playlist Baru',
-      confirmLabel: 'Buat',
-      self: '',
-      existing: [...playlists.map((p) => p.name), ...sources.map((s) => s.name)]
-    });
-  }, [playlists, sources]);
-
   const renameManualPlaylist = useCallback(
-    (pl) => {
+    (pl) =>
       setNameDialog({
         kind: 'rename-playlist',
         title: 'Ganti nama playlist',
@@ -463,13 +378,9 @@ export default function App() {
         confirmLabel: 'Simpan',
         playlistId: pl.id,
         self: pl.name,
-        existing: [
-          ...playlists.filter((p) => p.id !== pl.id).map((p) => p.name),
-          ...sources.map((s) => s.name)
-        ]
-      });
-    },
-    [playlists, sources]
+        existing: allNames({ exceptPlaylist: pl.id })
+      }),
+    [allNames]
   );
 
   const deleteManualPlaylist = useCallback(
@@ -494,17 +405,17 @@ export default function App() {
       if (res && res.ok) {
         refreshPlaylists(res);
         /* Kalau playlist itu sedang dibuka, segarkan daftar lagunya. */
-        if (playlistFilter === pl.id) await openPlaylist(pl);
+        if (playlistFilter === pl.id) await loadPlaylistTracks(pl.id);
         showToast(`"${track.title}" masuk ke "${pl.name}"`);
       } else {
         showToast((res && res.error) || 'Gagal menambah lagu');
       }
     },
-    [playlistFilter, openPlaylist, refreshPlaylists, showToast]
+    [playlistFilter, loadPlaylistTracks, refreshPlaylists, showToast]
   );
 
   const newPlaylistWith = useCallback(
-    (track) => {
+    (track) =>
       setNameDialog({
         kind: 'new-playlist-with-track',
         title: 'Playlist baru dari lagu ini',
@@ -513,10 +424,9 @@ export default function App() {
         confirmLabel: 'Buat',
         track,
         self: '',
-        existing: [...playlists.map((p) => p.name), ...sources.map((s) => s.name)]
-      });
-    },
-    [playlists, sources]
+        existing: allNames()
+      }),
+    [allNames]
   );
 
   const closeNameDialog = useCallback(() => setNameDialog(null), []);
@@ -540,8 +450,8 @@ export default function App() {
         return null;
       }
 
-      const alasan = playlistNameError(rawTrim, d.existing || [], d.self || '');
-      if (alasan) return alasan;
+      const reason = playlistNameError(rawTrim, d.existing || [], d.self || '');
+      if (reason) return reason;
 
       const name = rawTrim;
       setNameDialog(null);
@@ -606,54 +516,7 @@ export default function App() {
     [nameDialog, refreshPlaylists, showToast]
   );
 
-  /* ---------------- lirik ---------------- */
-  useEffect(() => {
-    let alive = true;
-    if (!current || !current.path) {
-      setLyricLines([]);
-      setLyricState('idle');
-      return undefined;
-    }
-    setLyricState('loading');
-    setLyricLines([]);
-    (async () => {
-      try {
-        const res = await window.api.lyricsFor(current.path);
-        if (!alive) return;
-        if (res && res.ok && res.text) {
-          const lines = parseLrc(res.text);
-          setLyricLines(lines);
-          setLyricState(lines.length ? 'ready' : 'empty');
-        } else {
-          setLyricLines([]);
-          setLyricState('missing');
-        }
-      } catch {
-        if (alive) {
-          setLyricLines([]);
-          setLyricState('missing');
-        }
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, [current]);
-
-  const activeLyric = useMemo(
-    () => (lyricLines.length ? activeLineIndex(lyricLines, time) : -1),
-    [lyricLines, time]
-  );
-
-  /* Klik satu baris lirik -> lompat ke detik itu. */
-  const seekTo = useCallback((seconds) => {
-    const a = audioRef.current;
-    if (!a || !Number.isFinite(seconds)) return;
-    a.currentTime = Math.max(0, seconds);
-    setTime(a.currentTime);
-  }, []);
-
-  /* ---------------- playback ---------------- */
+  /* ---------------- pemutaran ---------------- */
   const resolveUrl = useCallback(async (track) => {
     if (!track) return null;
     const cached = urlCache.current.get(track.id);
@@ -663,97 +526,103 @@ export default function App() {
     return url;
   }, []);
 
-  /* ---- acak urutan antrian, lagu aktif tetap di posisi terdepan ---- */
-  const buildQueue = useCallback(
-    (list, activeId) => {
-      const ids = list.map((t) => t.id);
-      if (!shuffle || ids.length < 2) return ids;
-      const rest = ids.filter((id) => id !== activeId);
-      for (let i = rest.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [rest[i], rest[j]] = [rest[j], rest[i]];
+  /** Muat lagu ke <audio>. Klik beruntun: hanya permintaan terakhir yang menang. */
+  const loadTrack = useCallback(
+    async (track, autoplay) => {
+      const token = ++playTokenRef.current;
+      setCurrent(track);
+      persist({ lastTrackId: track.id });
+      const a = audioRef.current;
+      if (!a) return;
+      const url = await resolveUrl(track);
+      if (!url || token !== playTokenRef.current) return;
+      a.src = url;
+      a.currentTime = 0;
+      setTime(0);
+      if (!autoplay) return;
+      try {
+        await a.play();
+      } catch {
+        /* autoplay diblokir / src sudah diganti lagi */
       }
-      return activeId ? [activeId, ...rest] : rest;
     },
-    [shuffle]
+    [resolveUrl, persist]
   );
+
+  const togglePlay = useCallback(() => {
+    const a = audioRef.current;
+    if (!a || !current) return;
+    if (a.paused) a.play().catch(() => {});
+    else a.pause();
+  }, [current]);
 
   const playTrack = useCallback(
     async (track, contextList, keepQueue = false) => {
       if (!track) return;
       if (!keepQueue) {
         const list = contextList && contextList.length ? contextList : tracks;
-        baseQueueRef.current = list.map((t) => t.id);
-        setPlayQueue(buildQueue(list, track.id));
+        const ids = list.map((t) => t.id);
+        baseQueueRef.current = ids;
+        setPlayQueue(shuffle ? shuffleIds(ids, track.id) : ids);
       }
-
       if (current && current.id === track.id) {
-        const a = audioRef.current;
-        if (a) {
-          if (a.paused) a.play().catch(() => {});
-          else a.pause();
-        }
+        togglePlay();
         return;
       }
-
-      setCurrent(track);
-      persist({ lastTrackId: track.id });
-
-      const a = audioRef.current;
-      if (!a) return;
-      const url = await resolveUrl(track);
-      if (!url) return;
-      a.src = url;
-      a.currentTime = 0;
-      setTime(0);
-      try {
-        await a.play();
-      } catch {
-        /* autoplay blocked */
-      }
+      await loadTrack(track, true);
     },
-    [tracks, current, resolveUrl, persist, buildQueue]
+    [tracks, shuffle, current, togglePlay, loadTrack]
   );
 
-  /* ---- pulihkan lagu terakhir yang diputar (paused, siap tekan play) ---- */
+  /** Putar daftar dalam urutan acak (tombol "Acak"). */
+  const playShuffled = useCallback(
+    (list) => {
+      if (!list || !list.length) return;
+      const ids = list.map((t) => t.id);
+      const order = shuffleIds(ids);
+      baseQueueRef.current = ids;
+      setShuffle(true);
+      setPlayQueue(order);
+      const first = list.find((t) => t.id === order[0]);
+      if (current && current.id === first.id) {
+        audioRef.current?.play().catch(() => {});
+      } else {
+        loadTrack(first, true);
+      }
+    },
+    [current, loadTrack]
+  );
+
+  /* Selama tidak diacak, urutan asli = antrian (termasuk geser & tambah). */
+  useEffect(() => {
+    if (!shuffle) baseQueueRef.current = playQueue;
+  }, [shuffle, playQueue]);
+
+  /* ---- pulihkan lagu terakhir yang diputar (dijeda, siap tekan play) ---- */
   const restoredRef = useRef(false);
   useEffect(() => {
     if (restoredRef.current) return;
     if (!hydrated || loading || !tracks.length) return;
     restoredRef.current = true;
-    const id = lastTrackIdRef.current;
-    if (!id) return;
-    const t = tracks.find((x) => x.id === id);
+    const t = lastTrackIdRef.current ? trackMap.get(lastTrackIdRef.current) : null;
     if (!t) return;
-    (async () => {
-      const a = audioRef.current;
-      if (!a) return;
-      const url = await resolveUrl(t);
-      if (!url) return;
-      a.src = url;
-      setCurrent(t);
-      baseQueueRef.current = tracks.map((x) => x.id);
-      setPlayQueue(tracks.map((x) => x.id));
-    })();
-  }, [hydrated, loading, tracks, resolveUrl]);
+    const ids = tracks.map((x) => x.id);
+    baseQueueRef.current = ids;
+    setPlayQueue(shuffle ? shuffleIds(ids, t.id) : ids);
+    loadTrack(t, false);
+  }, [hydrated, loading, tracks, trackMap, shuffle, loadTrack]);
 
-  const nextIndex = useCallback(
+  const nextTrack = useCallback(
     (dir = 1) => {
-      if (!current) return null;
-      if (!playQueue.length) return null;
+      if (!current || !playQueue.length) return null;
       const i = playQueue.indexOf(current.id);
-      if (i === -1) return playQueue[0] ? trackMap.get(playQueue[0]) : null;
-
+      if (i === -1) return trackMap.get(playQueue[0]) || null;
       let n = i + dir;
-      if (n >= playQueue.length) {
-        if (repeat === 'all') n = 0;
-        else return null;
+      if (n >= playQueue.length || n < 0) {
+        if (repeat !== 'all') return null;
+        n = (n + playQueue.length) % playQueue.length;
       }
-      if (n < 0) {
-        if (repeat === 'all') n = playQueue.length - 1;
-        else return null;
-      }
-      return trackMap.get(playQueue[n]);
+      return trackMap.get(playQueue[n]) || null;
     },
     [current, playQueue, repeat, trackMap]
   );
@@ -768,11 +637,10 @@ export default function App() {
         }
         return;
       }
-      const t = nextIndex(1);
-      if (!t) return;
-      playTrack(t, null, true);
+      const t = nextTrack(1);
+      if (t) playTrack(t, null, true);
     },
-    [nextIndex, playTrack, repeat]
+    [nextTrack, playTrack, repeat]
   );
 
   const goPrev = useCallback(() => {
@@ -781,217 +649,78 @@ export default function App() {
       a.currentTime = 0;
       return;
     }
-    const t = nextIndex(-1);
-    if (!t) return;
-    playTrack(t, null, true);
-  }, [nextIndex, playTrack]);
+    const t = nextTrack(-1);
+    if (t) playTrack(t, null, true);
+  }, [nextTrack, playTrack]);
 
-  useEffect(() => window.api.onTrayCommand((command) => {
-    if (command === 'sync-request') {
-      window.api.reportPlaybackState({
-        title: current?.title || '',
-        artist: current?.artist || '',
-        isPlaying: !!(audioRef.current && !audioRef.current.paused)
-      });
-      return;
-    }
-    if (command === 'toggle-playback') {
-      const audio = audioRef.current;
-      if (!audio || !current) return;
-      const shouldPlay = audio.paused;
-      if (shouldPlay) audio.play().catch(() => {});
-      else audio.pause();
-      window.api.reportTrayCommandResult({ command, isPlaying: shouldPlay });
-    } else if (command === 'next-track') {
-      goNext(false);
-    } else if (command === 'previous-track') {
-      goPrev();
-    }
-  }), [current, goNext, goPrev]);
+  useEffect(
+    () =>
+      window.api.onTrayCommand((command) => {
+        if (command === 'sync-request') {
+          window.api.reportPlaybackState({
+            title: current?.title || '',
+            artist: current?.artist || '',
+            isPlaying: !!(audioRef.current && !audioRef.current.paused)
+          });
+          return;
+        }
+        if (command === 'toggle-playback') {
+          const audio = audioRef.current;
+          if (!audio || !current) return;
+          const shouldPlay = audio.paused;
+          if (shouldPlay) audio.play().catch(() => {});
+          else audio.pause();
+          window.api.reportTrayCommandResult({ command, isPlaying: shouldPlay });
+        } else if (command === 'next-track') {
+          goNext(false);
+        } else if (command === 'previous-track') {
+          goPrev();
+        }
+      }),
+    [current, goNext, goPrev]
+  );
 
+  /* ---- event <audio> ---- */
+  const { consumeAtEnd } = sleep;
   useEffect(() => {
     const a = audioRef.current;
-    if (!a) return;
+    if (!a) return undefined;
 
-    const onTime = () => {
-      setTime(a.currentTime);
-    };
+    const onTime = () => setTime(a.currentTime);
     const onMeta = () => setDuration(a.duration || 0);
     const onPlay = () => setIsPlaying(true);
     const onPause = () => setIsPlaying(false);
     const onEnded = () => {
-      if (sleepAtEnd) {
-        sleepTimer.cancel();
-        setSleepAtEnd(false);
-        setSleepDeadline(null);
-        setSleepRemaining(null);
+      if (consumeAtEnd()) {
         a.pause();
         a.currentTime = 0;
-        showToast('Sleep timer selesai');
         return;
       }
       goNext(true);
     };
     const onErr = () => {
+      /* Tanpa src (belum ada lagu) bukan galat yang perlu dilaporkan. */
+      if (!a.getAttribute('src')) return;
       setIsPlaying(false);
       showToast('Tidak bisa memutar file ini');
     };
 
-    a.addEventListener('timeupdate', onTime);
-    a.addEventListener('loadedmetadata', onMeta);
-    a.addEventListener('durationchange', onMeta);
-    a.addEventListener('play', onPlay);
-    a.addEventListener('pause', onPause);
-    a.addEventListener('ended', onEnded);
-    a.addEventListener('error', onErr);
-
+    const events = {
+      timeupdate: onTime,
+      loadedmetadata: onMeta,
+      durationchange: onMeta,
+      play: onPlay,
+      pause: onPause,
+      ended: onEnded,
+      error: onErr
+    };
+    for (const [name, fn] of Object.entries(events)) a.addEventListener(name, fn);
     return () => {
-      a.removeEventListener('timeupdate', onTime);
-      a.removeEventListener('loadedmetadata', onMeta);
-      a.removeEventListener('durationchange', onMeta);
-      a.removeEventListener('play', onPlay);
-      a.removeEventListener('pause', onPause);
-      a.removeEventListener('ended', onEnded);
-      a.removeEventListener('error', onErr);
+      for (const [name, fn] of Object.entries(events)) a.removeEventListener(name, fn);
     };
-  }, [goNext, showToast, sleepAtEnd]);
+  }, [goNext, showToast, consumeAtEnd]);
 
-  /* ---- Media Session: media keys Windows + overlay volume ---- */
-  useEffect(() => {
-    if (!('mediaSession' in navigator)) return;
-    const ms = navigator.mediaSession;
-
-    const safeSet = (action, handler) => {
-      try { ms.setActionHandler(action, handler); } catch { /* unsupported */ }
-    };
-
-    safeSet('play', () => {
-      const a = audioRef.current;
-      if (a) a.play().catch(() => {});
-    });
-    safeSet('pause', () => {
-      const a = audioRef.current;
-      if (a) a.pause();
-    });
-    safeSet('previoustrack', () => goPrev());
-    safeSet('nexttrack', () => goNext());
-    safeSet('seekbackward', (d) => {
-      const a = audioRef.current;
-      if (a) a.currentTime = Math.max(0, a.currentTime - (d.seekOffset || 10));
-    });
-    safeSet('seekforward', (d) => {
-      const a = audioRef.current;
-      if (a && isFinite(a.duration)) {
-        a.currentTime = Math.min(a.duration, a.currentTime + (d.seekOffset || 10));
-      }
-    });
-    safeSet('seekto', (d) => {
-      const a = audioRef.current;
-      if (a && typeof d.seekTime === 'number') a.currentTime = d.seekTime;
-    });
-    safeSet('stop', () => {
-      const a = audioRef.current;
-      if (a) { a.pause(); a.currentTime = 0; }
-    });
-
-    return () => {
-      ['play', 'pause', 'previoustrack', 'nexttrack', 'seekbackward',
-        'seekforward', 'seekto', 'stop'].forEach((act) => {
-        try { ms.setActionHandler(act, null); } catch { /* ignore */ }
-      });
-    };
-  }, [goNext, goPrev]);
-
-  /* ---- Metadata Media Session: judul, artis, album, cover ---- */
-  useEffect(() => {
-    if (!('mediaSession' in navigator)) return;
-    if (!current) {
-      navigator.mediaSession.metadata = null;
-      return;
-    }
-    let cancelled = false;
-    (async () => {
-      let art = [];
-      if (current.cover) {
-        const src = await window.api.mediaUrl(current.cover);
-        if (src) {
-          const type = /\.png$/i.test(current.cover) ? 'image/png' : 'image/jpeg';
-          /* Chromium hanya meneruskan artwork ke Windows SMTC kalau sumbernya
-             inline. URL lm:// (walau fetch-nya sukses 200) diabaikan, jadi
-             cover tidak tampil di overlay media. Konversi ke data: URL dulu. */
-          try {
-            const r = await fetch(src);
-            const blob = await r.blob();
-            const dataUrl = await new Promise((res, rej) => {
-              const fr = new FileReader();
-              fr.onload = () => res(fr.result);
-              fr.onerror = rej;
-              fr.readAsDataURL(blob);
-            });
-            art = [{ src: dataUrl, sizes: '512x512', type }];
-          } catch {
-            /* fallback: URL biasa (cover mungkin tidak muncul di overlay) */
-            art = [{ src, sizes: '512x512', type }];
-          }
-        }
-      }
-      if (cancelled) return;
-      try {
-        navigator.mediaSession.metadata = new window.MediaMetadata({
-          title: current.title || 'Tanpa judul',
-          artist: current.artist || 'Unknown Artist',
-          album: current.album || '',
-          artwork: art
-        });
-      } catch { /* metadata tidak didukung */ }
-    })();
-    return () => { cancelled = true; };
-  }, [current]);
-
-  /* ---- sinkronkan status playback ke Media Session ---- */
-  useEffect(() => {
-    if (!('mediaSession' in navigator)) return;
-    try {
-      navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
-    } catch { /* ignore */ }
-  }, [isPlaying]);
-
-  /* ---- posisi playback ke Media Session (progress bar overlay & seek) ----
-   * CATATAN: Windows TIDAK menghitung posisi maju sendiri. Kalau
-   * setPositionState hanya dipanggil sekali saat ganti lagu, posisi di overlay
-   * membeku (terbukti: audio 32 dtk, SMTC tetap 0.1 dtk). Jadi harus
-   * diperbarui berkala, dan sekali lagi setiap kali user seek. */
-  useEffect(() => {
-    if (!('mediaSession' in navigator)) return;
-    if (typeof navigator.mediaSession.setPositionState !== 'function') return;
-    const a = audioRef.current;
-    if (!a) return;
-
-    const laporkan = () => {
-      const dur = a.duration;
-      /* durasi NaN/Infinity (belum termuat) membuat setPositionState melempar */
-      if (!Number.isFinite(dur) || dur <= 0) return;
-      try {
-        navigator.mediaSession.setPositionState({
-          duration: dur,
-          playbackRate: a.playbackRate || 1,
-          position: Math.min(Math.max(a.currentTime, 0), dur)
-        });
-      } catch { /* posisi tidak valid sesaat setelah ganti lagu */ }
-    };
-
-    laporkan();
-    const id = window.setInterval(laporkan, 1000);
-    a.addEventListener('seeked', laporkan);
-    a.addEventListener('loadedmetadata', laporkan);
-    a.addEventListener('ratechange', laporkan);
-    return () => {
-      window.clearInterval(id);
-      a.removeEventListener('seeked', laporkan);
-      a.removeEventListener('loadedmetadata', laporkan);
-      a.removeEventListener('ratechange', laporkan);
-    };
-  }, [current]);
+  useMediaSession({ audioRef, current, isPlaying, goNext, goPrev });
 
   useEffect(() => {
     const a = audioRef.current;
@@ -999,6 +728,13 @@ export default function App() {
     a.muted = muted;
     a.volume = volume;
   }, [volume, muted]);
+
+  const seekTo = useCallback((seconds) => {
+    const a = audioRef.current;
+    if (!a || !Number.isFinite(seconds)) return;
+    a.currentTime = Math.max(0, seconds);
+    setTime(a.currentTime);
+  }, []);
 
   /* Folder tujuan tombol "Scan ulang" dan Ctrl+R: folder yang sedang dilihat,
    * kalau tidak folder terakhir yang dipindai — tapi hanya kalau folder itu
@@ -1013,7 +749,11 @@ export default function App() {
     return (sources[0] && sources[0].path) || '';
   }, [sourceFilter, sources, folder]);
 
-  /* media keys + shortcuts */
+  const rescan = useCallback(() => {
+    if (refreshFolder) runScan(refreshFolder);
+  }, [refreshFolder, runScan]);
+
+  /* ---- pintasan keyboard ---- */
   useEffect(() => {
     const onKey = (e) => {
       /* Dialog nama terbuka: jangan biarkan shortcut global ikut jalan. */
@@ -1024,17 +764,14 @@ export default function App() {
       }
       if (e.code === 'Space') {
         e.preventDefault();
-        const a = audioRef.current;
-        if (!a || !current) return;
-        if (a.paused) a.play().catch(() => {});
-        else a.pause();
+        togglePlay();
       } else if (e.ctrlKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setView('search');
         document.getElementById('global-search')?.focus();
       } else if (e.ctrlKey && e.key.toLowerCase() === 'r') {
         e.preventDefault();
-        if (refreshFolder) runScan(refreshFolder);
+        rescan();
       } else if (e.ctrlKey && e.key === 'ArrowRight') {
         e.preventDefault();
         goNext(false);
@@ -1051,38 +788,58 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [current, nameDialog, refreshFolder, runScan, goNext, goPrev]);
+  }, [nameDialog, togglePlay, rescan, goNext, goPrev]);
 
   const toggleFav = useCallback((track) => {
-    setFavorites((f) =>
-      f.includes(track.id) ? f.filter((x) => x !== track.id) : [...f, track.id]
-    );
+    setFavorites((f) => (f.includes(track.id) ? f.filter((x) => x !== track.id) : [...f, track.id]));
   }, []);
 
   const revealTrack = useCallback((track) => {
     window.api.showItem(track.path);
   }, []);
 
-  /* ---- antrian: mainkan berikutnya / tambahkan ke akhir ---- */
-  const playNext = useCallback((track) => {
-    if (!track) return;
-    setPlayQueue((q) => queueAfterPlayNext(q, currentIdRef.current, track.id));
-    showToast(`"${track.title}" diputar berikutnya`);
-  }, [showToast]);
+  /* ---------------- antrian ---------------- */
+  const playNext = useCallback(
+    (track) => {
+      if (!track) return;
+      const cur = currentIdRef.current;
+      setPlayQueue((q) => queueAfterPlayNext(q, cur, track.id));
+      /* Ikut dicatat di urutan asli supaya tidak hilang saat acak dimatikan. */
+      baseQueueRef.current = queueAfterPlayNext(baseQueueRef.current, cur, track.id);
+      showToast(`"${track.title}" diputar berikutnya`);
+    },
+    [showToast]
+  );
 
-  const addToQueue = useCallback((track) => {
-    if (!track) return;
-    setPlayQueue((q) => (q.includes(track.id) ? q : [...q, track.id]));
-    showToast(`"${track.title}" ditambahkan ke antrian`);
-  }, [showToast]);
+  const addToQueue = useCallback(
+    (track) => {
+      if (!track) return;
+      setPlayQueue((q) => appendUnique(q, track.id));
+      baseQueueRef.current = appendUnique(baseQueueRef.current, track.id);
+      showToast(`"${track.title}" ditambahkan ke antrian`);
+    },
+    [showToast]
+  );
+
+  const moveInQueue = useCallback((sourceId, targetId) => {
+    setPlayQueue((q) => reorderIds(q, sourceId, targetId));
+  }, []);
+
+  /* Acak hidup: lagu sekarang tetap di depan. Acak mati: kembali ke urutan asli
+   * dan lanjut dari posisi lagu sekarang di urutan itu. */
+  const toggleShuffle = useCallback(() => {
+    const next = !shuffle;
+    setShuffle(next);
+    if (!playQueue.length) return;
+    setPlayQueue(
+      next
+        ? shuffleIds(playQueue, currentIdRef.current)
+        : unshuffledQueue(baseQueueRef.current, playQueue)
+    );
+  }, [shuffle, playQueue]);
 
   const openTrackMenu = useCallback((track, x, y) => {
     setCtxMenu({ open: true, x, y, track });
-  }, []);
-
-  /* ---- geser urutan antrian (drag & drop) ---- */
-  const moveInQueue = useCallback((sourceId, targetId) => {
-    setPlayQueue((q) => reorderIds(q, sourceId, targetId));
   }, []);
 
   const closeTrackMenu = useCallback(() => {
@@ -1093,14 +850,11 @@ export default function App() {
     const t = ctxMenu.track;
     if (!t) return [];
     return [
-      { label: 'Putar sekarang', onSelect: () => playTrack(t, filteredTracksRef.current || tracks) },
+      { label: 'Putar sekarang', onSelect: () => playTrack(t, filteredTracksRef.current) },
       { label: 'Putar berikutnya', onSelect: () => playNext(t) },
       { label: 'Tambahkan ke antrian', onSelect: () => addToQueue(t) },
       { separator: true },
-      {
-        label: favSet.has(t.id) ? 'Batal suka' : 'Sukai',
-        onSelect: () => toggleFav(t)
-      },
+      { label: favSet.has(t.id) ? 'Batal suka' : 'Sukai', onSelect: () => toggleFav(t) },
       { separator: true },
       ...playlists.map((pl) => ({
         label: `Tambah ke "${pl.name}"`,
@@ -1110,21 +864,9 @@ export default function App() {
       { separator: true },
       { label: 'Buka di Explorer', onSelect: () => revealTrack(t) }
     ];
-  }, [
-    ctxMenu.track,
-    favSet,
-    playTrack,
-    playNext,
-    addToQueue,
-    toggleFav,
-    revealTrack,
-    tracks,
-    playlists,
-    addTrackToPlaylist,
-    newPlaylistWith
-  ]);
+  }, [ctxMenu.track, favSet, playTrack, playNext, addToQueue, toggleFav, revealTrack, playlists, addTrackToPlaylist, newPlaylistWith]);
 
-  /* ---------------- derived ---------------- */
+  /* ---------------- data turunan ---------------- */
   const favoriteTracks = useMemo(
     () => favorites.map((id) => trackMap.get(id)).filter(Boolean),
     [favorites, trackMap]
@@ -1135,11 +877,18 @@ export default function App() {
     for (const t of tracks) {
       const key = t.album || 'Unknown Album';
       if (!map.has(key)) {
-        map.set(key, { name: key, artist: t.albumArtist || t.artist, cover: t.cover, tracks: [], year: t.year });
+        map.set(key, {
+          key,
+          name: key,
+          artist: t.albumArtist || t.artist,
+          coverUrl: t.coverUrl,
+          tracks: [],
+          year: t.year
+        });
       }
       const a = map.get(key);
       a.tracks.push(t);
-      if (!a.cover && t.cover) a.cover = t.cover;
+      if (!a.coverUrl && t.coverUrl) a.coverUrl = t.coverUrl;
     }
     return [...map.values()].sort((a, b) => b.tracks.length - a.tracks.length);
   }, [tracks]);
@@ -1148,77 +897,50 @@ export default function App() {
     const map = new Map();
     for (const t of tracks) {
       const key = t.artist || 'Unknown Artist';
-      if (!map.has(key)) map.set(key, { name: key, cover: t.cover, count: 0 });
+      if (!map.has(key)) map.set(key, { name: key, coverUrl: t.coverUrl, count: 0 });
       const a = map.get(key);
       a.count++;
-      if (!a.cover && t.cover) a.cover = t.cover;
+      if (!a.coverUrl && t.coverUrl) a.coverUrl = t.coverUrl;
     }
     return [...map.values()].sort((a, b) => b.count - a.count);
   }, [tracks]);
 
   const filteredTracks = useMemo(() => {
-    let list = tracks;
     if (playlistFilter) {
       /* Playlist manual punya urutan sendiri dan boleh lintas folder. */
-      const ids = playlistIds.get(playlistFilter) || [];
-      const byId = new Map(tracks.map((t) => [t.id, t]));
-      list = ids.map((id) => byId.get(id)).filter(Boolean);
-      return list;
+      return (playlistIds.get(playlistFilter) || []).map((id) => trackMap.get(id)).filter(Boolean);
     }
+    let list = tracks;
     if (favOnly) list = list.filter((t) => favSet.has(t.id));
     if (sourceFilter !== 'all') list = list.filter((t) => t.sourceId === sourceFilter);
     if (albumFilter !== 'all') list = list.filter((t) => (t.album || 'Unknown Album') === albumFilter);
     return sortTracks(list, sortMode, sortDir);
-  }, [tracks, albumFilter, sourceFilter, sortMode, sortDir, favOnly, favSet, playlistFilter, playlistIds]);
+  }, [tracks, trackMap, albumFilter, sourceFilter, sortMode, sortDir, favOnly, favSet, playlistFilter, playlistIds]);
 
   filteredTracksRef.current = filteredTracks;
 
-  /* Path folder dari playlist yang sedang dilihat (bukan folder global lama). */
-  const activeSourcePath = useMemo(() => {
-    if (playlistFilter) {
-      const pl = playlists.find((p) => p.id === playlistFilter);
-      return pl ? `Playlist · ${pl.name}` : '';
-    }
-    if (sourceFilter === 'all') return '';
+  /* Path folder dari playlist folder yang sedang dilihat. */
+  const librarySubtitle = useMemo(() => {
+    if (playlistFilter || sourceFilter === 'all') return '';
     return sources.find((s) => s.id === sourceFilter)?.path || '';
-  }, [sourceFilter, sources, playlistFilter, playlists]);
+  }, [sourceFilter, sources, playlistFilter]);
 
   const searchResults = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return null;
     return {
       tracks: tracks.filter(
-        (t) =>
-          t.title.toLowerCase().includes(q) ||
-          t.artist.toLowerCase().includes(q) ||
-          t.album.toLowerCase().includes(q)
-      ),
-      artists: artists.filter((a) => a.name.toLowerCase().includes(q)).slice(0, 8),
-      albums: albums.filter((a) => a.name.toLowerCase().includes(q)).slice(0, 8)
+        (t) => lower(t.title).includes(q) || lower(t.artist).includes(q) || lower(t.album).includes(q)
+      )
     };
-  }, [query, tracks, artists, albums]);
+  }, [query, tracks]);
 
-  const recentlyAdded = useMemo(() => {
-    return [...tracks]
-      .sort((a, b) => b.mtimeMs - a.mtimeMs)
-      .slice(0, 10);
-  }, [tracks]);
-
-  const heroTracks = useMemo(() => tracks.slice(0, 6), [tracks]);
-
-  /* ---------------- nav helpers ---------------- */
-  const onScroll = (e) => setScrolled(e.currentTarget.scrollTop > 12);
-
-  const openAlbum = (name) => {
-    setAlbumFilter(name);
-    setFavOnly(false);
-    go('library');
-  };
-
-  const totalDuration = useMemo(
-    () => tracks.reduce((s, t) => s + (t.duration || 0), 0),
+  const recentlyAdded = useMemo(
+    () => [...tracks].sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0)).slice(0, 10),
     [tracks]
   );
+
+  const totalDuration = useMemo(() => tracks.reduce((s, t) => s + (t.duration || 0), 0), [tracks]);
 
   const queueTracks = useMemo(
     () => playQueue.map((id) => trackMap.get(id)).filter(Boolean),
@@ -1231,268 +953,82 @@ export default function App() {
     const i = current ? queueTracks.findIndex((t) => t.id === current.id) : -1;
     if (i === -1) return queueTracks;
     const after = queueTracks.slice(i + 1);
-    if (repeat === 'all' && i >= 0) return [...after, ...queueTracks.slice(0, i)];
-    return after;
+    return repeat === 'all' ? [...after, ...queueTracks.slice(0, i)] : after;
   }, [queueTracks, current, repeat]);
 
-  /* ---- toggle acak: susun ulang antrian aktif, lagu sekarang tetap diputar ---- */
-  const toggleShuffle = useCallback(() => {
-    const next = !shuffle;
-    setShuffle(next);
-    if (!playQueue.length) return;
-    if (!next) {
-      // matikan acak -> kembali ke urutan asli
-      const base = baseQueueRef.current.length ? baseQueueRef.current : playQueue;
-      const cur = currentIdRef.current || (current && current.id);
-      setPlayQueue(cur && base.includes(cur) ? [cur, ...base.filter((id) => id !== cur)] : base);
-      return;
-    }
-    const cur = currentIdRef.current || (current && current.id);
-    const rest = playQueue.filter((id) => id !== cur);
-    for (let i = rest.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [rest[i], rest[j]] = [rest[j], rest[i]];
-    }
-    setPlayQueue(cur ? [cur, ...rest] : rest);
-  }, [shuffle, playQueue, current]);
+  /* Props bersama semua tabel lagu. */
+  const table = useMemo(
+    () => ({
+      currentId: current?.id,
+      isPlaying,
+      favorites: favSet,
+      onToggleFav: toggleFav,
+      onReveal: revealTrack,
+      onContextMenu: openTrackMenu
+    }),
+    [current, isPlaying, favSet, toggleFav, revealTrack, openTrackMenu]
+  );
+
+  const filter = { albumFilter, sourceFilter, favOnly, playlistFilter };
+
+  const onSort = useCallback(
+    (modeId) => {
+      if (sortMode === modeId) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+      else {
+        setSortMode(modeId);
+        setSortDir('asc');
+      }
+    },
+    [sortMode]
+  );
 
   /* ---------------- render ---------------- */
-  const canBack = view !== 'home';
+  const hasTracks = !loading && tracks.length > 0;
 
   return (
     <div className={`app ${lyricsOpen ? 'app--lyrics' : ''}`}>
       <audio ref={audioRef} preload="metadata" />
 
-      {/* ---------- titlebar ---------- */}
-      <div className="titlebar">
-        <div style={{ display: 'flex', alignItems: 'center' }}>
-          <div className="titlebar-brand">
-            <span className="dot" />
-            Localify
-          </div>
-          <div className="titlebar-nav">
-            <button className="tb-btn" onClick={() => go('home')} disabled={!canBack} title="Kembali">
-              <IconChevronLeft size={16} />
-            </button>
-            <button
-              className="tb-btn"
-              onClick={() => refreshFolder && runScan(refreshFolder)}
-              disabled={!refreshFolder}
-              title="Scan ulang library (Ctrl+R)"
-            >
-              <IconRefresh size={15} />
-            </button>
-            <button
-              className="tb-btn"
-              onClick={toggleTheme}
-              title={theme === 'light' ? 'Ganti ke tema gelap' : 'Ganti ke tema terang'}
-            >
-              {theme === 'light' ? <IconMoon size={15} /> : <IconSun size={15} />}
-            </button>
-          </div>
-        </div>
-        <div className="win-controls">
-          <button className="win-btn" onClick={() => window.api.minimize()} title="Minimize">
-            <IconMinimize />
-          </button>
-          <button
-            className="win-btn"
-            onClick={() => window.api.toggleMaximize()}
-            title={maximized ? 'Restore' : 'Maximize'}
-          >
-            {maximized ? <IconRestore /> : <IconMaximize />}
-          </button>
-          <button className="win-btn close" onClick={() => window.api.close()} title="Tutup">
-            <IconWindowClose />
-          </button>
-        </div>
-      </div>
+      <TitleBar
+        canBack={view !== 'home'}
+        onBack={() => go('home')}
+        canRefresh={!!refreshFolder}
+        onRefresh={rescan}
+        theme={theme}
+        onToggleTheme={() => setTheme((t) => nextTheme(t))}
+        maximized={maximized}
+      />
 
-      {/* ---------- body ---------- */}
       <div className="body">
-        {/* sidebar */}
-        <div className="sidebar">
-          <div className="panel nav-panel">
-            <button className={`nav-item ${view === 'home' ? 'active' : ''}`} onClick={() => go('home')}>
-              <IconHome size={21} />
-              Beranda
-            </button>
-            <button
-              className={`nav-item ${view === 'search' ? 'active' : ''}`}
-              onClick={() => {
-                go('search');
-                setTimeout(() => document.getElementById('global-search')?.focus(), 50);
-              }}
-            >
-              <IconSearch size={21} />
-              Cari
-            </button>
-            <button className={`nav-item ${view === 'library' ? 'active' : ''}`} onClick={() => go('library')}>
-              <IconLibrary size={21} />
-              Koleksi
-            </button>
-          </div>
+        <Sidebar
+          view={view}
+          filter={filter}
+          favoriteCount={favoriteTracks.length}
+          trackCount={tracks.length}
+          sources={sources}
+          playlists={playlists}
+          albums={albums}
+          onNavigate={go}
+          onOpenSearch={openSearch}
+          onShowFavorites={() => showLibrary({ fav: true })}
+          onShowAll={() => showLibrary()}
+          onOpenSource={(s) => showLibrary({ source: s.id })}
+          onRenameSource={renameSource}
+          onRemoveSource={removeSource}
+          onAddFolder={addFolder}
+          onOpenPlaylist={openPlaylist}
+          onRenamePlaylist={renameManualPlaylist}
+          onDeletePlaylist={deleteManualPlaylist}
+          onCreatePlaylist={createManualPlaylist}
+          onOpenAlbum={(key) => showLibrary({ album: key })}
+        />
 
-          <div className="panel library-panel">
-            <div className="library-head">
-              <h2>Playlist</h2>
-              <button className="icon-btn" onClick={addFolder} title="Tambah folder musik sebagai playlist baru">
-                <IconFolder size={18} />
-              </button>
-            </div>
-            <div className="side-list">
-              <button
-                className={`side-row ${view === 'library' && albumFilter === 'all' && sourceFilter === 'all' && favOnly ? 'active' : ''}`}
-                onClick={() => {
-                  setAlbumFilter('all');
-                  setSourceFilter('all');
-                  setFavOnly(true);
-                  setPlaylistFilter(null);
-                  go('library');
-                }}
-              >
-                <div className="side-thumb" style={{ background: 'var(--red-soft)' }}>
-                  <IconHeart size={18} filled style={{ color: '#fff' }} />
-                </div>
-                <div className="side-meta">
-                  <div className="side-title">Disukai</div>
-                  <div className="side-sub">{favoriteTracks.length} lagu</div>
-                </div>
-              </button>
-
-              <button
-                className={`side-row ${view === 'library' && albumFilter === 'all' && sourceFilter === 'all' && !favOnly ? 'active' : ''}`}
-                onClick={() => {
-                  setAlbumFilter('all');
-                  setSourceFilter('all');
-                  setFavOnly(false);
-                  setPlaylistFilter(null);
-                  go('library');
-                }}
-              >
-                <div className="side-thumb">
-                  <IconMusic size={17} />
-                </div>
-                <div className="side-meta">
-                  <div className="side-title">Semua Lagu</div>
-                  <div className="side-sub">{tracks.length} lagu</div>
-                </div>
-              </button>
-
-              <div className="queue-label" style={{ padding: '12px 8px 4px' }}>
-                Folder
-              </div>
-              {sources.map((s) => (
-                <div key={s.id} className="side-row-wrap">
-                  <button
-                    className={`side-row ${sourceFilter === s.id && view === 'library' ? 'active' : ''}`}
-                    onClick={() => {
-                      setSourceFilter(s.id);
-                      setAlbumFilter('all');
-                      setFavOnly(false);
-                      setPlaylistFilter(null);
-                      go('library');
-                    }}
-                    title={s.path}
-                  >
-                    <div className="side-thumb">
-                      <IconFolder size={17} />
-                    </div>
-                    <div className="side-meta">
-                      <div className="side-title">{s.name}</div>
-                      <div className="side-sub">
-                        {s.count} lagu
-                        {s.totalSeconds ? ` · ${formatTotalDuration(s.totalSeconds)}` : ''}
-                      </div>
-                    </div>
-                  </button>
-                  <button
-                    className="side-del side-edit"
-                    title={`Ganti nama playlist "${s.name}"`}
-                    onClick={() => renameSource(s)}
-                  >
-                    ✎
-                  </button>
-                  <button
-                    className="side-del"
-                    title={`Hapus playlist "${s.name}"`}
-                    onClick={() => removeSource(s)}
-                  >
-                    ×
-                  </button>
-                </div>
-              ))}
-
-              <button className="side-add" onClick={addFolder}>
-                + Tambah folder
-              </button>
-
-              <div className="queue-label" style={{ padding: '14px 8px 4px' }}>
-                Playlist Saya
-              </div>
-              {playlists.map((pl) => (
-                <div key={pl.id} className="side-row-wrap">
-                  <button
-                    className={`side-row ${playlistFilter === pl.id ? 'active' : ''}`}
-                    onClick={() => openPlaylist(pl)}
-                    title={`${pl.count} lagu`}
-                  >
-                    <div className="side-thumb">
-                      <IconQueue size={17} />
-                    </div>
-                    <div className="side-meta">
-                      <div className="side-title">{pl.name}</div>
-                      <div className="side-sub">
-                        {pl.count} lagu
-                        {pl.totalSeconds ? ` · ${formatTotalDuration(pl.totalSeconds)}` : ''}
-                      </div>
-                    </div>
-                  </button>
-                  <button
-                    className="side-del side-edit"
-                    title={`Ganti nama "${pl.name}"`}
-                    onClick={() => renameManualPlaylist(pl)}
-                  >
-                    ✎
-                  </button>
-                  <button
-                    className="side-del"
-                    title={`Hapus playlist "${pl.name}"`}
-                    onClick={() => deleteManualPlaylist(pl)}
-                  >
-                    ×
-                  </button>
-                </div>
-              ))}
-              <button className="side-add" onClick={createManualPlaylist}>
-                + Playlist baru
-              </button>
-
-              <div className="queue-label" style={{ padding: '12px 8px 4px' }}>
-                Album
-              </div>
-              {albums.slice(0, 40).map((a) => (
-                <button
-                  key={a.name}
-                  className={`side-row ${albumFilter === a.name && view === 'library' ? 'active' : ''}`}
-                  onClick={() => openAlbum(a.name)}
-                >
-                  <div className="side-thumb">
-                    {a.cover ? <img src={a.cover} alt="" draggable={false} /> : <IconDisc size={17} />}
-                  </div>
-                  <div className="side-meta">
-                    <div className="side-title">{a.name}</div>
-                    <div className="side-sub">{a.tracks.length} lagu</div>
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        {/* main */}
         <div className="main">
-          <div className="main-scroll" ref={scrollRef} onScroll={onScroll}>
+          <div
+            className="main-scroll"
+            ref={scrollRef}
+            onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 12)}
+          >
             <div className={`topbar ${scrolled ? 'scrolled' : ''}`}>
               <div className="search-box">
                 <IconSearch size={16} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
@@ -1540,378 +1076,70 @@ export default function App() {
               </div>
             )}
 
-            {!loading && tracks.length > 0 && view === 'home' && (
-              <>
-                <div className="hero">
-                  <div className="hero-art">
-                    {tracks[0]?.cover ? (
-                      <img src={tracks[0].cover} alt="" draggable={false} />
-                    ) : (
-                      <IconMusic size={54} />
-                    )}
-                  </div>
-                  <div className="hero-info">
-                    <div className="eyebrow">{greeting()}</div>
-                    <div className="hero-title">Koleksi Musikmu</div>
-                    <div className="hero-sub">
-                      <strong>{tracks.length} lagu</strong>
-                      <span className="sep">•</span>
-                      <span>{albums.length} album</span>
-                      <span className="sep">•</span>
-                      <span>{artists.length} artis</span>
-                      <span className="sep">•</span>
-                      <span>{Math.round(totalDuration / 60)} menit</span>
-                    </div>
-                    <div className="hero-actions">
-                      <button
-                        className="play-all"
-                        onClick={() => playTrack(tracks[0], tracks)}
-                        title="Putar semua"
-                      >
-                        <IconPlay size={22} />
-                      </button>
-                      <button
-                        className="btn ghost"
-                        onClick={() => {
-                          if (shuffle) {
-                            toggleShuffle();
-                            return;
-                          }
-                          setShuffle(true);
-                          const pool = [...tracks].sort(() => Math.random() - 0.5);
-                          baseQueueRef.current = tracks.map((t) => t.id);
-                          setPlayQueue(pool.map((t) => t.id));
-                          playTrack(pool[0], null, true);
-                        }}
-                      >
-                        <IconShuffle size={16} />
-                        Acak
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <Section title="Baru Ditambahkan">
-                  <div className="card-grid">
-                    {recentlyAdded.map((t) => (
-                      <TrackCard
-                        key={t.id}
-                        track={t}
-                        onPlay={(tr) => playTrack(tr, recentlyAdded)}
-                        favorites={favSet}
-                        onToggleFav={toggleFav}
-                        isCurrent={current?.id === t.id}
-                      />
-                    ))}
-                  </div>
-                </Section>
-
-                {favoriteTracks.length > 0 && (
-                  <Section title="Disukai" action="Lihat semua" onAction={() => go('library')}>
-                    <div className="card-grid">
-                      {favoriteTracks.slice(0, 10).map((t) => (
-                        <TrackCard
-                          key={t.id}
-                          track={t}
-                          onPlay={(tr) => playTrack(tr, favoriteTracks)}
-                          favorites={favSet}
-                          onToggleFav={toggleFav}
-                          isCurrent={current?.id === t.id}
-                        />
-                      ))}
-                    </div>
-                  </Section>
-                )}
-
-                <Section title="Album" action="Koleksi" onAction={() => go('library')}>
-                  <div className="card-grid">
-                    {albums.slice(0, 10).map((a) => (
-                      <div className="card" key={a.name} onClick={() => openAlbum(a.name)}>
-                        <div className="card-art">
-                          {a.cover ? (
-                            <img src={a.cover} alt="" draggable={false} />
-                          ) : (
-                            <IconDisc size={40} />
-                          )}
-                          <button
-                            className="card-play"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              playTrack(a.tracks[0], a.tracks);
-                            }}
-                          >
-                            <IconPlay size={17} />
-                          </button>
-                        </div>
-                        <div className="card-title">{a.name}</div>
-                        <div className="card-sub">{a.artist}</div>
-                      </div>
-                    ))}
-                  </div>
-                </Section>
-
-                <Section title="Semua Lagu">
-                  <TrackTable
-                    tracks={tracks.slice(0, 30)}
-                    currentId={current?.id}
-                    isPlaying={isPlaying}
-                    favorites={favSet}
-                    onPlay={(t) => playTrack(t, tracks)}
-                    onToggleFav={toggleFav}
-                    onReveal={revealTrack}
-                    onContextMenu={openTrackMenu}
-                  />
-                  {tracks.length > 30 && (
-                    <div style={{ padding: '16px 14px' }}>
-                      <button className="section-link" onClick={() => go('library')}>
-                        Lihat semua {tracks.length} lagu
-                      </button>
-                    </div>
-                  )}
-                </Section>
-              </>
+            {hasTracks && view === 'home' && (
+              <HomeView
+                tracks={tracks}
+                albums={albums}
+                artists={artists}
+                totalDuration={totalDuration}
+                recentlyAdded={recentlyAdded}
+                favoriteTracks={favoriteTracks}
+                table={table}
+                onPlay={playTrack}
+                onPlayShuffled={playShuffled}
+                onOpenAlbum={(key) => showLibrary({ album: key })}
+                onNavigate={go}
+              />
             )}
 
-            {!loading && tracks.length > 0 && view === 'search' && (
-              <>
-                <div style={{ padding: '18px 26px 0' }}>
-                  <div className="hero-title" style={{ fontSize: 32 }}>
-                    Cari
-                  </div>
-                </div>
-
-                {!query.trim() && (
-                  <>
-                    <div className="chip-row" style={{ marginTop: 18 }}>
-                      <span className="chip active">Semua Lagu</span>
-                      <span className="chip" onClick={() => { setSortMode('artist'); setSortDir('asc'); go('library'); }}>
-                        Urut Artis
-                      </span>
-                      <span className="chip" onClick={() => { setSortMode('year'); setSortDir('desc'); go('library'); }}>
-                        Urut Tahun
-                      </span>
-                    </div>
-                    <Section title="Jelajahi Artis">
-                      <div className="card-grid">
-                        {artists.slice(0, 12).map((a) => (
-                          <div
-                            className="card"
-                            key={a.name}
-                            onClick={() => {
-                              setQuery(a.name);
-                            }}
-                          >
-                            <div className="card-art" style={{ borderRadius: '50%' }}>
-                              {a.cover ? (
-                                <img src={a.cover} alt="" draggable={false} />
-                              ) : (
-                                <IconMic size={38} />
-                              )}
-                            </div>
-                            <div className="card-title">{a.name}</div>
-                            <div className="card-sub">{a.count} lagu</div>
-                          </div>
-                        ))}
-                      </div>
-                    </Section>
-                  </>
-                )}
-
-                {searchResults && (
-                  <>
-                    <div className="count-line" style={{ paddingTop: 16 }}>
-                      {searchResults.tracks.length} hasil untuk “{query}”
-                    </div>
-                    {searchResults.tracks.length > 0 ? (
-                      <div style={{ padding: '0 12px 26px' }}>
-                        <TrackTable
-                          tracks={searchResults.tracks}
-                          currentId={current?.id}
-                          isPlaying={isPlaying}
-                          favorites={favSet}
-                          onPlay={(t) => playTrack(t, searchResults.tracks)}
-                          onToggleFav={toggleFav}
-                          onReveal={revealTrack}
-                        />
-                      </div>
-                    ) : (
-                      <div className="empty">
-                        <IconSearch size={44} style={{ color: 'var(--text-muted)' }} />
-                        <h3>Tidak ada hasil</h3>
-                        <p>Coba kata kunci lain — judul lagu, nama artis, atau album.</p>
-                      </div>
-                    )}
-                  </>
-                )}
-              </>
+            {hasTracks && view === 'search' && (
+              <SearchView
+                query={query}
+                onQuery={setQuery}
+                results={searchResults}
+                artists={artists}
+                table={table}
+                scrollRoot={scrollRef}
+                onPlay={playTrack}
+                onSortShortcut={(mode, dir) => {
+                  setSortMode(mode);
+                  setSortDir(dir);
+                  showLibrary();
+                }}
+              />
             )}
 
-            {!loading && tracks.length > 0 && view === 'library' && (
-              <>
-                <div className="hero">
-                  <div className="hero-art">
-                    {albumFilter !== 'all' && albums.find((a) => a.name === albumFilter)?.cover ? (
-                      <img src={albums.find((a) => a.name === albumFilter).cover} alt="" draggable={false} />
-                    ) : tracks[0]?.cover ? (
-                      <img src={tracks[0].cover} alt="" draggable={false} />
-                    ) : (
-                      <IconMusic size={54} />
-                    )}
-                  </div>
-                  <div className="hero-info">
-                    <div className="eyebrow">
-                      {albumFilter === 'all'
-                        ? sourceFilter !== 'all'
-                          ? 'Playlist'
-                          : 'Koleksi'
-                        : 'Album'}
-                    </div>
-                    <div className="hero-title" style={{ fontSize: albumFilter === 'all' ? 46 : 38 }}>
-                      {albumFilter === 'all'
-                        ? sourceFilter !== 'all'
-                          ? sources.find((s) => s.id === sourceFilter)?.name || 'Semua Lagu'
-                          : 'Semua Lagu'
-                        : albumFilter}
-                    </div>
-                    <div className="hero-sub">
-                      <strong>{filteredTracks.length} lagu</strong>
-                      <span className="sep">•</span>
-                      <span>
-                        {formatTotalDuration(filteredTracks.reduce((s, t) => s + (t.duration || 0), 0))}
-                      </span>
-                      {activeSourcePath && (
-                        <>
-                          <span className="sep">•</span>
-                          <span style={{ color: 'var(--text-muted)' }}>{activeSourcePath}</span>
-                        </>
-                      )}
-                    </div>
-                    <div className="hero-actions">
-                      <button
-                        className="play-all"
-                        onClick={() => filteredTracks[0] && playTrack(filteredTracks[0], filteredTracks)}
-                      >
-                        <IconPlay size={22} />
-                      </button>
-                      <button
-                        className="btn ghost"
-                        onClick={() => {
-                          const pool = [...filteredTracks].sort(() => Math.random() - 0.5);
-                          if (pool[0]) playTrack(pool[0], pool);
-                        }}
-                      >
-                        <IconShuffle size={16} />
-                        Acak
-                      </button>
-                      {albumFilter !== 'all' && (
-                        <button className="btn ghost" onClick={() => setAlbumFilter('all')}>
-                          Semua Lagu
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="chip-row">
-                  {SORT_MODES.map((m) => (
-                    <button
-                      key={m.id}
-                      className={`chip ${sortMode === m.id ? 'active' : ''}`}
-                      onClick={() => {
-                        if (sortMode === m.id) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
-                        else {
-                          setSortMode(m.id);
-                          setSortDir('asc');
-                        }
-                      }}
-                      title={sortMode === m.id ? `Urut ${sortDir === 'asc' ? 'naik' : 'turun'}` : m.label}
-                    >
-                      {m.label}
-                      {sortMode === m.id && <span style={{ marginLeft: 4 }}>{sortDir === 'asc' ? '↑' : '↓'}</span>}
-                    </button>
-                  ))}
-                </div>
-
-                <div style={{ padding: '0 12px 26px' }}>
-                  <TrackTable
-                    tracks={filteredTracks}
-                    currentId={current?.id}
-                    isPlaying={isPlaying}
-                    favorites={favSet}
-                    onPlay={(t) => playTrack(t, filteredTracks)}
-                    onToggleFav={toggleFav}
-                    onReveal={revealTrack}
-                    onContextMenu={openTrackMenu}
-                  />
-                </div>
-              </>
+            {hasTracks && view === 'library' && (
+              <LibraryView
+                tracks={filteredTracks}
+                filter={filter}
+                albums={albums}
+                sources={sources}
+                playlists={playlists}
+                subtitle={librarySubtitle}
+                sortMode={sortMode}
+                sortDir={sortDir}
+                onSort={onSort}
+                onClearAlbum={() => setAlbumFilter('all')}
+                table={table}
+                scrollRoot={scrollRef}
+                onPlay={playTrack}
+                onPlayShuffled={playShuffled}
+              />
             )}
           </div>
 
-          {/* queue panel */}
           {queueOpen && (
-            <div className="queue-panel">
-              <div className="queue-head">
-                <h3>Antrian</h3>
-                <button className="icon-btn" onClick={() => setQueueOpen(false)}>
-                  <IconClose size={16} />
-                </button>
-              </div>
-              <div className="queue-body">
-                {current && (
-                  <>
-                    <div className="queue-label">Sedang Diputar</div>
-                    <div className="queue-item current">
-                      <Art src={current.cover} className="track-thumb" fallbackSize={17} />
-                      <div className="side-meta">
-                        <div className="side-title">{current.title}</div>
-                        <div className="side-sub">{current.artist}</div>
-                      </div>
-                    </div>
-                  </>
-                )}
-                <div className="queue-label">Berikutnya</div>
-                {upNext.slice(0, 60).map((t) => (
-                  <button
-                    key={t.id}
-                    className={`queue-item ${dragId === t.id ? 'dragging' : ''}`}
-                    draggable
-                    onDragStart={(e) => {
-                      setDragId(t.id);
-                      e.dataTransfer.effectAllowed = 'move';
-                      e.dataTransfer.setData('text/plain', t.id);
-                    }}
-                    onDragEnd={() => setDragId(null)}
-                    onDragOver={(e) => {
-                      if (dragId && dragId !== t.id) e.preventDefault();
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      if (dragId && dragId !== t.id) moveInQueue(dragId, t.id);
-                      setDragId(null);
-                    }}
-                    onClick={() => playTrack(t, queueTracks, true)}
-                    title="Tarik untuk menggeser urutan"
-                  >
-                    <Art src={t.cover} className="track-thumb" fallbackSize={17} />
-                    <div className="side-meta">
-                      <div className="side-title">{t.title}</div>
-                      <div className="side-sub">{t.artist}</div>
-                    </div>
-                  </button>
-                ))}
-                {upNext.length === 0 && (
-                  <p style={{ padding: '14px 10px', fontSize: 13, color: 'var(--text-muted)' }}>
-                    {repeat === 'all'
-                      ? 'Antrian akan mengulang dari awal.'
-                      : 'Belum ada lagu berikutnya. Putar sebuah album atau semua lagu.'}
-                  </p>
-                )}
-              </div>
-            </div>
+            <QueuePanel
+              current={current}
+              upNext={upNext}
+              repeat={repeat}
+              onMove={moveInQueue}
+              onPlay={(t) => playTrack(t, null, true)}
+              onClose={() => setQueueOpen(false)}
+            />
           )}
 
-          {/* ---------- lirik ---------- */}
           {loading && progress && progress.total > 0 && (
             <div className="progress-overlay">
               <h3>Membaca metadata…</h3>
@@ -1926,212 +1154,49 @@ export default function App() {
         </div>
       </div>
 
-      {/* ---------- panel lirik (gaya Spotify) ---------- */}
       {lyricsOpen && (
-        <div className="lyrics-panel">
-          <div className="lyrics-panel-head">
-            <div className="lyrics-panel-title">
-              <IconLyrics size={16} />
-              <span>{current ? current.title : 'Belum ada lagu diputar'}</span>
-              {current && <span className="lyrics-panel-artist">· {current.artist}</span>}
-            </div>
-            <button
-              className="icon-btn"
-              onClick={() => setLyricsOpen(false)}
-              title="Tutup lirik"
-            >
-              <IconClose size={15} />
-            </button>
-          </div>
-          <div className="lyrics-panel-body">
-            {lyricState === 'loading' && <p className="lyrics-note">Mencari file lirik…</p>}
-            {lyricState === 'idle' && (
-              <p className="lyrics-note">Putar lagu dulu, liriknya akan muncul di sini.</p>
-            )}
-            {lyricState === 'missing' && (
-              <p className="lyrics-note">
-                Lirik tidak ditemukan. Letakkan file <code>.lrc</code> dengan nama sama di
-                samping file lagu, atau di subfolder <code>Lyrics</code>.
-              </p>
-            )}
-            {lyricState === 'empty' && (
-              <p className="lyrics-note">File lirik ada, tapi tidak ada baris bertimestamp.</p>
-            )}
-            {lyricState === 'ready' && (
-              <LyricScroller
-                lines={lyricLines}
-                active={activeLyric}
-                onSeek={seekTo}
-                variant="panel"
-              />
-            )}
-          </div>
-        </div>
+        <LyricsPanel
+          current={current}
+          lyricState={lyricState}
+          lyricLines={lyricLines}
+          activeLyric={activeLyric}
+          onSeek={seekTo}
+          onClose={() => setLyricsOpen(false)}
+        />
       )}
 
-      {/* ---------- player ---------- */}
-      <div className="player">
-        <div className="player-left">
-          <Art src={current?.cover} className="player-art" fallbackSize={22} />
-          <div
-            className="player-meta"
-            onClick={() => current && setLyricsOpen((v) => !v)}
-            role="button"
-            tabIndex={0}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                if (current) setLyricsOpen((v) => !v);
-              }
-            }}
-            title={current ? 'Klik untuk lihat lirik' : 'Pilih lagu dari library'}
-            aria-label="Buka lirik"
-          >
-            <div className="player-title">{current ? current.title : 'Belum ada lagu diputar'}</div>
-            <div className="player-artist">{current ? current.artist : 'Pilih lagu dari library'}</div>
-          </div>
-          {current && (
-            <button
-              className={`icon-btn ${favSet.has(current.id) ? 'fav-on' : ''}`}
-              style={favSet.has(current.id) ? { color: 'var(--red)' } : undefined}
-              onClick={() => toggleFav(current)}
-              title="Sukai"
-            >
-              <IconHeart size={17} filled={favSet.has(current.id)} />
-            </button>
-          )}
-        </div>
-
-        <div className="player-center">
-          <div className="controls">
-            <button
-              className={`ctrl ${shuffle ? 'on' : ''}`}
-              onClick={toggleShuffle}
-              title="Acak"
-            >
-              <IconShuffle size={17} />
-            </button>
-            <button className="ctrl" onClick={goPrev} title="Sebelumnya">
-              <IconPrev size={18} />
-            </button>
-            <button
-              className="ctrl-play"
-              onClick={() => {
-                const a = audioRef.current;
-                if (!a || !current) return;
-                if (a.paused) a.play().catch(() => {});
-                else a.pause();
-              }}
-              title={isPlaying ? 'Jeda' : 'Putar'}
-            >
-              {isPlaying ? <IconPause size={19} /> : <IconPlay size={19} />}
-            </button>
-            <button className="ctrl" onClick={() => goNext(false)} title="Berikutnya">
-              <IconNext size={18} />
-            </button>
-            <button
-              className={`ctrl ${repeat !== 'off' ? 'on' : ''}`}
-              onClick={() => setRepeat((r) => (r === 'off' ? 'all' : r === 'all' ? 'one' : 'off'))}
-              title={repeat === 'off' ? 'Ulangi: mati' : repeat === 'all' ? 'Ulangi: semua' : 'Ulangi: satu lagu'}
-            >
-              {repeat === 'one' ? <IconRepeatOne size={17} /> : <IconRepeat size={17} />}
-            </button>
-          </div>
-          <div className="progress-row">
-            <span className="time">{fmtTime(time)}</span>
-            <Slider
-              value={time}
-              max={duration || current?.duration || 0}
-              onChange={(v) => setTime(v)}
-              onCommit={(v) => {
-                const a = audioRef.current;
-                if (a && isFinite(v)) a.currentTime = v;
-              }}
-            />
-            <span className="time">{fmtTime(duration || current?.duration || 0)}</span>
-          </div>
-        </div>
-
-        <div className="player-right">
-          <div className="ctrl-group">
-            {/* suara */}
-            <button className="ctrl" onClick={() => setMuted((m) => !m)} title={muted ? 'Bunyikan' : 'Bisukan'}>
-              {muted || volume === 0 ? (
-                <IconVolumeMute size={18} />
-              ) : volume < 0.5 ? (
-                <IconVolumeLow size={18} />
-              ) : (
-                <IconVolume size={18} />
-              )}
-            </button>
-            <Slider
-              className="vol-slider"
-              value={muted ? 0 : volume}
-              max={1}
-              onChange={(v) => {
-                setMuted(false);
-                setVolume(v);
-              }}
-            />
-            <span className="ctrl-sep" aria-hidden="true" />
-            {/* antrean */}
-            <button
-              className={`ctrl ${queueOpen ? 'on' : ''}`}
-              onClick={() => setQueueOpen((q) => !q)}
-              title="Antrian"
-              aria-expanded={queueOpen}
-            >
-              <IconQueue size={18} />
-            </button>
-            {/* lirik */}
-            <button
-              className={`ctrl ${lyricsOpen ? 'on' : ''}`}
-              onClick={() => setLyricsOpen((v) => !v)}
-              title={lyricsOpen ? 'Sembunyikan lirik' : 'Tampilkan lirik'}
-              aria-label="Lirik"
-              aria-expanded={lyricsOpen}
-            >
-              <IconLyrics size={18} />
-            </button>
-            {/* sleep timer */}
-            <div className="sleep-control">
-              <button
-                className={`ctrl ${sleepOpen || sleepDeadline || sleepAtEnd ? 'on' : ''}`}
-                onClick={() => setSleepOpen((open) => !open)}
-                title="Sleep timer"
-                aria-label="Sleep timer"
-                aria-expanded={sleepOpen}
-              >
-                <IconClock size={18} />
-              </button>
-              {(sleepDeadline || sleepAtEnd) && (
-                <span className="sleep-status">
-                  {sleepAtEnd ? 'Akhir lagu' : formatCountdown(sleepRemaining || 0)}
-                </span>
-              )}
-              {sleepOpen && (
-                <div className="sleep-menu" role="menu" aria-label="Sleep timer">
-                  <div className="sleep-menu-title">Musik berhenti</div>
-                  <button className="sleep-option" onClick={startSleepAtEnd} disabled={!current}>
-                    Setelah lagu ini
-                  </button>
-                  <div className="sleep-menu-divider" />
-                  {SLEEP_TIMER_OPTIONS.map((minutes) => (
-                    <button className="sleep-option" key={minutes} onClick={() => startSleepTimer(minutes)}>
-                      Dalam {minutes} menit
-                    </button>
-                  ))}
-                  {(sleepDeadline || sleepAtEnd) && (
-                    <button className="sleep-option sleep-cancel" onClick={cancelSleepTimer}>
-                      Batalkan timer
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
+      <PlayerBar
+        current={current}
+        isPlaying={isPlaying}
+        isFavorite={!!current && favSet.has(current.id)}
+        onToggleFav={toggleFav}
+        shuffle={shuffle}
+        onToggleShuffle={toggleShuffle}
+        repeat={repeat}
+        onCycleRepeat={() => setRepeat((r) => REPEAT_NEXT[r] || 'off')}
+        onPrev={goPrev}
+        onNext={() => goNext(false)}
+        onTogglePlay={togglePlay}
+        time={time}
+        duration={duration}
+        onSeekPreview={setTime}
+        onSeekCommit={(v) => {
+          const a = audioRef.current;
+          if (a && Number.isFinite(v)) a.currentTime = v;
+        }}
+        volume={volume}
+        muted={muted}
+        onToggleMute={() => setMuted((m) => !m)}
+        onVolume={(v) => {
+          setMuted(false);
+          setVolume(v);
+        }}
+        queueOpen={queueOpen}
+        onToggleQueue={() => setQueueOpen((q) => !q)}
+        lyricsOpen={lyricsOpen}
+        onToggleLyrics={() => setLyricsOpen((v) => !v)}
+        sleep={sleep}
+      />
 
       <ContextMenu open={ctxMenu.open} x={ctxMenu.x} y={ctxMenu.y} items={ctxItems} onClose={closeTrackMenu} />
 

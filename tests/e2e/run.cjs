@@ -18,6 +18,7 @@ const SUITES = {
   fase25: () => require('./suites/fase25.cjs'),
   edge: () => require('./suites/edge.cjs'),
   playback: () => require('./suites/playback.cjs'),
+  stabil: () => require('./suites/stabil.cjs'),
   library: () => require('./suites/library.cjs'),
   smtc: () => require('./suites/smtc.cjs')
 };
@@ -52,7 +53,7 @@ function siapkanFolderMusik(root, namaFolder, berkas) {
 
 async function main() {
   const opsi = bacaArgumen(process.argv.slice(2));
-  const daftar = opsi.suite || ['phase1', 'fase25', 'edge', 'playback', 'library'];
+  const daftar = opsi.suite || ['phase1', 'fase25', 'edge', 'playback', 'stabil', 'library'];
 
   const root = path.join(os.tmpdir(), 'opencode', `localify-smoke-e2e-${Date.now()}`);
   fs.mkdirSync(root, { recursive: true });
@@ -61,6 +62,7 @@ async function main() {
     phase1: siapkanFolderMusik(root, 'music-phase1', ['01 - Uji.wav']),
     fase25: siapkanFolderMusik(root, 'music-fase25', ['01 - Uji.wav']),
     playback: siapkanFolderMusik(root, 'music-playback', ['01 - Uji.wav']),
+    stabil: siapkanFolderMusik(root, 'music-stabil', ['01 - Alfa.wav', '02 - Bravo.wav', '03 - Charlie.wav']),
     edge: siapkanFolderMusik(root, `musik-${'panjang-'.repeat(8)}uji`, ['01 - Uji.wav'])
   };
 
@@ -70,9 +72,10 @@ async function main() {
     return dir;
   };
 
-  async function buka(dirUserData, fn) {
+  /* opts.strict: tanpa --allow-any-scan-root (perilaku aplikasi sungguhan). */
+  async function buka(dirUserData, fn, opts = {}) {
     const port = await portKosong();
-    const app = jalankan(opsi.app, dirUserData, port);
+    const app = jalankan(opsi.app, dirUserData, port, { allowAnyRoot: !opts.strict });
     try {
       let page;
       try {

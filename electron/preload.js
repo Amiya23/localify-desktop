@@ -45,5 +45,18 @@ contextBridge.exposeInMainWorld('api', {
     const handler = (_e, s) => cb(s);
     ipcRenderer.on('window:state', handler);
     return () => ipcRenderer.removeListener('window:state', handler);
+  },
+  /* Saat aplikasi akan keluar, main meminta renderer menyimpan perubahan
+   * yang masih tertunda (persist di-debounce), lalu menunggu balasan. */
+  onFlushRequest: (cb) => {
+    const handler = async () => {
+      try {
+        await cb();
+      } finally {
+        ipcRenderer.send('app:flushed');
+      }
+    };
+    ipcRenderer.on('app:flush', handler);
+    return () => ipcRenderer.removeListener('app:flush', handler);
   }
 });

@@ -21,30 +21,30 @@ function makeThumbarActions(send) {
 
 /**
  * Susun 3 tombol thumbar. Pola argumen sama dengan trayMenu.js:
- * (dirIkon, playback, aksi?, muatIkon?) — aksi dan pemuat ikon opsional.
- * `muatIkon` dipakai produksi untuk mengubah path menjadi NativeImage;
+ * (iconDir, playback, actions?, loadIcon?) — actions dan loadIcon opsional.
+ * `loadIcon` dipakai produksi untuk mengubah path menjadi NativeImage;
  * default-nya mengembalikan path apa adanya supaya modul tetap bisa diuji.
  */
-function buildThumbarButtons(dirIkon, playback, aksi, muatIkon) {
+function buildThumbarButtons(iconDir, playback, actions, loadIcon) {
   const p = playback || {};
-  const acts = aksi || makeThumbarActions(() => {});
-  const ikon = typeof muatIkon === 'function' ? muatIkon : (file) => file;
+  const acts = actions || makeThumbarActions(() => {});
+  const icon = typeof loadIcon === 'function' ? loadIcon : (file) => file;
   /* CATATAN: jangan pakai flags 'nodelay' — Electron tidak mengenalnya dan
      satu flag asing membuat setThumbarButtons mengembalikan false. */
   return [
     {
       tooltip: 'Sebelumnya',
-      icon: ikon(path.join(dirIkon, 'prev.png')),
+      icon: icon(path.join(iconDir, 'prev.png')),
       click: acts.prev
     },
     {
       tooltip: p.isPlaying ? 'Jeda' : 'Putar',
-      icon: ikon(path.join(dirIkon, p.isPlaying ? 'pause.png' : 'play.png')),
+      icon: icon(path.join(iconDir, p.isPlaying ? 'pause.png' : 'play.png')),
       click: acts.toggle
     },
     {
       tooltip: 'Berikutnya',
-      icon: ikon(path.join(dirIkon, 'next.png')),
+      icon: icon(path.join(iconDir, 'next.png')),
       click: acts.next
     }
   ];
@@ -55,59 +55,68 @@ function buildThumbarButtons(dirIkon, playback, aksi, muatIkon) {
  * PENTING: setThumbarButtons mengembalikan boolean; kegagalan (mis. ikon tak
  * terbaca) TIDAK melempar error, jadi nilai baliknya wajib diperiksa.
  *
- * Mengembalikan { ok, alasan } supaya pemanggil bisa mencatat penyebabnya.
+ * Mengembalikan { ok, reason } supaya pemanggil bisa mencatat penyebabnya.
  */
-function updateThumbar(win, dirIkon, playback, catat, muatIkon) {
-  const log = typeof catat === 'function' ? catat : () => {};
+function updateThumbar(win, iconDir, playback, logFn, loadIcon) {
+  const log = typeof logFn === 'function' ? logFn : () => {};
   if (!win || typeof win.isDestroyed !== 'function' || win.isDestroyed()) {
-    return { ok: false, alasan: 'window sudah dimusnahkan' };
+    return { ok: false, reason: 'window sudah dimusnahkan' };
   }
   /* Windows hanya menerima toolbar untuk window yang punya tombol taskbar.
      Menambahkannya saat window masih tersembunyi membuat Electron menandai
      "sudah ditambahkan" padahal Windows mengabaikannya, dan semua pembaruan
      berikutnya jadi tidak terlihat. */
   if (typeof win.isVisible === 'function' && !win.isVisible()) {
-    return { ok: false, alasan: 'window belum tampil' };
+    return { ok: false, reason: 'window belum tampil' };
   }
   if (win.isMinimized && win.isMinimized()) {
-    return { ok: false, alasan: 'window sedang minimized' };
+    return { ok: false, reason: 'window sedang minimized' };
   }
   if (typeof win.setThumbarButtons !== 'function') {
-    return { ok: false, alasan: 'setThumbarButtons tidak tersedia (bukan Windows)' };
+    return { ok: false, reason: 'setThumbarButtons tidak tersedia (bukan Windows)' };
   }
 
-  const tombol = buildThumbarButtons(dirIkon, playback, makeThumbarActions((c) => {
+  const buttons = buildThumbarButtons(iconDir, playback, makeThumbarActions((c) => {
     if (win.webContents && !win.webContents.isDestroyed()) {
       win.webContents.send('tray:command', c);
     }
-  }), muatIkon);
+  }), loadIcon);
 
   /* Periksa dulu: apakah ikon benar-benar ada dan terbaca? */
-  for (const t of tombol) {
-    if (t.icon && typeof t.icon.isEmpty === 'function') {
-      if (t.icon.isEmpty()) {
+  for (const b of buttons) {
+    if (b.icon && typeof b.icon.isEmpty === 'function') {
+      if (b.icon.isEmpty()) {
         log('ikon kosong / tidak terbaca');
-        return { ok: false, alasan: 'ikon tidak terbaca' };
+        return { ok: false, reason: 'ikon tidak terbaca' };
       }
       continue;
     }
     try {
-      const st = fs.statSync(t.icon);
-      if (st.size < 32) log(`ikon terlalu kecil: ${t.icon} (${st.size} byte)`);
+      const st = fs.statSync(b.icon);
+      if (st.size < 32) log(`ikon terlalu kecil: ${b.icon} (${st.size} byte)`);
     } catch (e) {
-      log(`ikon TIDAK ADA: ${t.icon} — ${e.code || e.message}`);
-      return { ok: false, alasan: `ikon hilang: ${path.basename(t.icon)}` };
+      log(`ikon TIDAK ADA: ${b.icon} — ${e.code || e.message}`);
+      return { ok: false, reason: `ikon hilang: ${path.basename(b.icon)}` };
     }
   }
 
   try {
-    const hasil = win.setThumbarButtons(tombol);
-    log(`setThumbarButtons -> ${hasil}`);
-    return { ok: hasil === true, alasan: hasil === true ? 'terpasang' : 'ditolak Windows' };
+    const result = win.setThumbarButtons(buttons);
+    log(`setThumbarButtons -> ${result}`);
+    return { ok: result === true, reason: result === true ? 'terpasang' : 'ditolak Windows' };
   } catch (e) {
     log(`setThumbarButtons melempar: ${e && e.message}`);
-    return { ok: false, alasan: `error: ${e && e.message}` };
+    return { ok: false, reason: `error: ${e && e.message}` };
   }
 }
 
-module.exports = { AUMID, makeThumbarActions, buildThumbarButtons, updateThumbar };
+/** Alasan kegagalan yang wajar (window belum siap) dan tidak perlu dicatat. */
+function isExpectedSkip(result) {
+  return (
+    !!result &&
+    !result.ok &&
+    (result.reason === 'window belum tampil' || result.reason === 'window sedang minimized')
+  );
+}
+
+module.exports = { AUMID, makeThumbarActions, buildThumbarButtons, updateThumbar, isExpectedSkip };

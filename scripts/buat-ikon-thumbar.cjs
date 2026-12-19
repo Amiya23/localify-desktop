@@ -8,25 +8,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const S = 16;
-const W = 0.9; // ketebalan garis
 
 function buatKanvas() {
   return Array.from({ length: S }, () => new Array(S).fill(0));
-}
-
-function piksel(c, x, y) {
-  const xi = Math.round(x);
-  const yi = Math.round(y);
-  if (xi >= 0 && xi < S && yi >= 0 && yi < S) c[yi][xi] = 1;
-}
-
-/* garis antara dua titik (Bresenham sederhana) */
-function garis(c, x0, y0, x1, y1) {
-  const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)) * 2 + 1;
-  for (let i = 0; i <= n; i++) {
-    const t = i / n;
-    piksel(c, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t);
-  }
 }
 
 function segitigaIsi(c, x0, y0, x1, y1, x2, y2) {

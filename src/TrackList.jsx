@@ -1,16 +1,163 @@
+import { memo, useLayoutEffect, useRef, useState } from 'react';
 import { IconPlay, IconHeart, IconMore, IconMusic } from './Icons.jsx';
 import { fmtTime } from './Player.jsx';
+import { visibleRange } from './virtualRange.mjs';
+
+/* Di atas jumlah ini daftar divirtualisasi: hanya baris yang terlihat yang
+ * dirender. Daftar pendek tetap dirender penuh (lebih sederhana, dan Ctrl+F
+ * bawaan tetap menemukan semua baris). */
+const VIRTUALIZE_AFTER = 150;
+const DEFAULT_ROW_HEIGHT = 52;
+const NO_ALBUM_COLUMNS = { gridTemplateColumns: '34px 1fr 130px 92px' };
 
 function TrackArt({ track, size }) {
   return (
     <div className="track-thumb" style={size ? { width: size, height: size } : undefined}>
-      {track.cover ? (
-        <img src={track.cover} alt="" draggable={false} />
+      {track.coverUrl ? (
+        <img src={track.coverUrl} alt="" draggable={false} loading="lazy" />
       ) : (
         <IconMusic size={Math.round((size || 38) * 0.45)} />
       )}
     </div>
   );
+}
+
+const TrackRow = memo(function TrackRow({
+  track: t,
+  index,
+  playing,
+  isPlaying,
+  isFavorite,
+  showAlbum,
+  showIndex,
+  onPlay,
+  onToggleFav,
+  onReveal,
+  onContextMenu
+}) {
+  return (
+    <div
+      className={`track-row ${playing ? 'playing' : ''}`}
+      style={showAlbum ? undefined : NO_ALBUM_COLUMNS}
+      onDoubleClick={() => onPlay(t)}
+      onContextMenu={(e) => {
+        if (!onContextMenu) return;
+        e.preventDefault();
+        onContextMenu(t, e.clientX, e.clientY);
+      }}
+    >
+      <div className="track-idx" onClick={() => onPlay(t)}>
+        {playing ? (
+          <div className={`eq ${isPlaying ? '' : 'paused'}`}>
+            <span />
+            <span />
+            <span />
+          </div>
+        ) : (
+          <>
+            <span className="num">{showIndex ? index + 1 : '•'}</span>
+            <span className="play-ico">
+              <IconPlay size={13} />
+            </span>
+          </>
+        )}
+      </div>
+
+      <div className="track-main" onClick={() => onPlay(t)}>
+        <TrackArt track={t} />
+        <div className="track-text">
+          <div className="track-name">{t.title}</div>
+          <div className="track-artist">{t.artist}</div>
+        </div>
+      </div>
+
+      {showAlbum && <div className="track-album">{t.album}</div>}
+      <div className="track-album">{t.year || '—'}</div>
+
+      <div className="track-dur">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 2 }}>
+          <div className="track-actions">
+            <button
+              className={`icon-btn ${isFavorite ? 'fav-on' : ''}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleFav(t);
+              }}
+              title={isFavorite ? 'Batal suka' : 'Sukai'}
+              aria-pressed={isFavorite}
+            >
+              <IconHeart size={15} filled={isFavorite} />
+            </button>
+            <button
+              className="icon-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                onReveal(t);
+              }}
+              title="Buka di Explorer"
+            >
+              <IconMore size={16} />
+            </button>
+          </div>
+          <span style={{ minWidth: 38 }}>{fmtTime(t.duration)}</span>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+/**
+ * Hitung rentang baris yang terlihat di dalam `scrollRoot`. Tinggi baris
+ * diukur dari DOM (jarak antar dua baris), jadi tetap benar kalau CSS berubah.
+ */
+function useVirtualRows(count, scrollRoot, listRef, enabled) {
+  const rowHeight = useRef(DEFAULT_ROW_HEIGHT);
+  const [range, setRange] = useState(() => ({ start: 0, end: Math.min(count, 60) }));
+
+  useLayoutEffect(() => {
+    if (!enabled) return undefined;
+    const root = scrollRoot && scrollRoot.current;
+    const list = listRef.current;
+    if (!root || !list) return undefined;
+
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      const rows = list.querySelectorAll('.track-row');
+      if (rows.length >= 2) {
+        const h = rows[1].offsetTop - rows[0].offsetTop;
+        if (h > 0) rowHeight.current = h;
+      } else if (rows.length === 1 && rows[0].offsetHeight > 0) {
+        rowHeight.current = rows[0].offsetHeight;
+      }
+      const listTop = list.getBoundingClientRect().top - root.getBoundingClientRect().top;
+      const next = visibleRange({
+        count,
+        rowHeight: rowHeight.current,
+        listTop,
+        viewportHeight: root.clientHeight,
+        overscan: 12
+      });
+      setRange((r) => (r.start === next.start && r.end === next.end ? r : next));
+    };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(update);
+    };
+
+    update();
+    root.addEventListener('scroll', schedule, { passive: true });
+    const ro = new ResizeObserver(schedule);
+    ro.observe(root);
+    return () => {
+      root.removeEventListener('scroll', schedule);
+      ro.disconnect();
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, [count, enabled, scrollRoot, listRef]);
+
+  if (!enabled) return { start: 0, end: count, rowHeight: rowHeight.current };
+  const end = Math.min(range.end, count);
+  return { start: Math.min(range.start, end), end, rowHeight: rowHeight.current };
 }
 
 export function TrackTable({
@@ -22,103 +169,55 @@ export function TrackTable({
   onToggleFav,
   onReveal,
   onContextMenu,
+  scrollRoot,
   showAlbum = true,
   showIndex = true
 }) {
+  const listRef = useRef(null);
+  const virtual = !!scrollRoot && tracks.length > VIRTUALIZE_AFTER;
+  const { start, end, rowHeight } = useVirtualRows(tracks.length, scrollRoot, listRef, virtual);
+  const visible = virtual ? tracks.slice(start, end) : tracks;
+  const listStyle = virtual
+    ? { paddingTop: start * rowHeight, paddingBottom: (tracks.length - end) * rowHeight }
+    : undefined;
+
   return (
     <div>
-      <div className="track-head" style={!showAlbum ? { gridTemplateColumns: '34px 1fr 130px 92px' } : undefined}>
+      <div className="track-head" style={showAlbum ? undefined : NO_ALBUM_COLUMNS}>
         <span style={{ textAlign: 'center' }}>#</span>
         <span>Judul</span>
         {showAlbum && <span>Album</span>}
-        <span>Ditambahkan</span>
+        <span>Tahun</span>
         <span style={{ textAlign: 'right' }}>Durasi</span>
       </div>
-      <div className="track-list">
-        {tracks.map((t, i) => {
-          const playing = t.id === currentId;
-          return (
-            <div
-              key={t.id}
-              className={`track-row ${playing ? 'playing' : ''}`}
-              style={!showAlbum ? { gridTemplateColumns: '34px 1fr 130px 92px' } : undefined}
-              onDoubleClick={() => onPlay(t)}
-              onContextMenu={(e) => {
-                if (!onContextMenu) return;
-                e.preventDefault();
-                onContextMenu(t, e.clientX, e.clientY);
-              }}
-            >
-              <div className="track-idx" onClick={() => onPlay(t)}>
-                {playing ? (
-                  <div className={`eq ${isPlaying ? '' : 'paused'}`}>
-                    <span />
-                    <span />
-                    <span />
-                  </div>
-                ) : (
-                  <>
-                    <span className="num">{showIndex ? i + 1 : '•'}</span>
-                    <span className="play-ico">
-                      <IconPlay size={13} />
-                    </span>
-                  </>
-                )}
-              </div>
-
-              <div className="track-main" onClick={() => onPlay(t)}>
-                <TrackArt track={t} />
-                <div className="track-text">
-                  <div className="track-name">{t.title}</div>
-                  <div className="track-artist">{t.artist}</div>
-                </div>
-              </div>
-
-              {showAlbum && <div className="track-album">{t.album}</div>}
-              <div className="track-album">{t.year || '—'}</div>
-
-              <div className="track-dur">
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 2 }}>
-                  <div className="track-actions">
-                    <button
-                      className={`icon-btn ${favorites.has(t.id) ? 'fav-on' : ''}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onToggleFav(t);
-                      }}
-                      title={favorites.has(t.id) ? 'Batal suka' : 'Sukai'}
-                      aria-pressed={favorites.has(t.id)}
-                    >
-                      <IconHeart size={15} filled={favorites.has(t.id)} />
-                    </button>
-                    <button
-                      className="icon-btn"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onReveal(t);
-                      }}
-                      title="Buka di Explorer"
-                    >
-                      <IconMore size={16} />
-                    </button>
-                  </div>
-                  <span style={{ minWidth: 38 }}>{fmtTime(t.duration)}</span>
-                </div>
-              </div>
-            </div>
-          );
-        })}
+      <div className="track-list" ref={listRef} style={listStyle}>
+        {visible.map((t, i) => (
+          <TrackRow
+            key={t.id}
+            track={t}
+            index={(virtual ? start : 0) + i}
+            playing={t.id === currentId}
+            isPlaying={isPlaying}
+            isFavorite={favorites.has(t.id)}
+            showAlbum={showAlbum}
+            showIndex={showIndex}
+            onPlay={onPlay}
+            onToggleFav={onToggleFav}
+            onReveal={onReveal}
+            onContextMenu={onContextMenu}
+          />
+        ))}
       </div>
     </div>
   );
 }
 
-export function TrackCard({ track, onPlay, favorites, onToggleFav, isCurrent }) {
+export function TrackCard({ track, onPlay }) {
   return (
     <div className="card" onDoubleClick={() => onPlay(track)}>
       <div className="card-art" onClick={() => onPlay(track)}>
-        {track.cover ? (
-          <img src={track.cover} alt="" draggable={false} />
+        {track.coverUrl ? (
+          <img src={track.coverUrl} alt="" draggable={false} loading="lazy" />
         ) : (
           <IconMusic size={40} />
         )}

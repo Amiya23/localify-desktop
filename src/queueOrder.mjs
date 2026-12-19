@@ -22,6 +22,52 @@ export function moveId(ids, id, offset) {
 }
 
 /**
+ * Acak urutan id (Fisher–Yates, tidak bias seperti sort(() => Math.random() - 0.5)).
+ * Kalau `firstId` ada di daftar, id itu ditaruh paling depan (lagu yang sedang
+ * diputar tetap jadi titik awal antrian).
+ */
+export function shuffleIds(ids, firstId = null, random = Math.random) {
+  const list = Array.isArray(ids) ? [...ids] : [];
+  const hasFirst = firstId !== null && firstId !== undefined && list.includes(firstId);
+  const rest = hasFirst ? list.filter((id) => id !== firstId) : list;
+  for (let i = rest.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [rest[i], rest[j]] = [rest[j], rest[i]];
+  }
+  return hasFirst ? [firstId, ...rest] : rest;
+}
+
+/** Tambahkan id di akhir kalau belum ada. */
+export function appendUnique(ids, id) {
+  const list = Array.isArray(ids) ? [...ids] : [];
+  if (id === null || id === undefined || list.includes(id)) return list;
+  list.push(id);
+  return list;
+}
+
+/**
+ * Antrian saat acak dimatikan: kembali ke urutan asli (`base`), TANPA
+ * memindahkan lagu yang sedang diputar ke depan — pemutaran lanjut dari
+ * posisinya di urutan asli. Lagu yang ada di antrian tapi tidak di `base`
+ * (mis. dari "tambah ke antrian") tetap ikut, di akhir.
+ */
+export function unshuffledQueue(base, queue) {
+  const q = Array.isArray(queue) ? queue : [];
+  const b = Array.isArray(base) ? base : [];
+  if (!b.length) return [...q];
+  const inQueue = new Set(q);
+  const ordered = b.filter((id) => inQueue.has(id));
+  const seen = new Set(ordered);
+  for (const id of q) {
+    if (!seen.has(id)) {
+      ordered.push(id);
+      seen.add(id);
+    }
+  }
+  return ordered;
+}
+
+/**
  * Antrian setelah "putar berikutnya": `trackId` disisipkan tepat setelah
  * `currentId`. Kalau tidak ada lagu yang diputar (atau id-nya tak ada di
  * antrian), lagu disisipkan di depan.
