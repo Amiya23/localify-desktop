@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { IconMusic, IconFolder, IconSearch, IconClose } from './Icons.jsx';
 import { sortTracks } from './sortTracks.mjs';
+import { albumKeyOf, groupAlbums, recentlyAddedTracks } from './albums.mjs';
 import { ContextMenu } from './ContextMenu.jsx';
 import {
   reorderIds,
@@ -1154,26 +1155,7 @@ export default function App() {
     [favorites, trackMap]
   );
 
-  const albums = useMemo(() => {
-    const map = new Map();
-    for (const t of tracks) {
-      const key = t.album || 'Unknown Album';
-      if (!map.has(key)) {
-        map.set(key, {
-          key,
-          name: key,
-          artist: t.albumArtist || t.artist,
-          coverUrl: t.coverUrl,
-          tracks: [],
-          year: t.year
-        });
-      }
-      const a = map.get(key);
-      a.tracks.push(t);
-      if (!a.coverUrl && t.coverUrl) a.coverUrl = t.coverUrl;
-    }
-    return [...map.values()].sort((a, b) => b.tracks.length - a.tracks.length);
-  }, [tracks]);
+  const albums = useMemo(() => groupAlbums(tracks), [tracks]);
 
   const artists = useMemo(() => {
     const map = new Map();
@@ -1195,7 +1177,7 @@ export default function App() {
     let list = tracks;
     if (favOnly) list = list.filter((t) => favSet.has(t.id));
     if (sourceFilter !== 'all') list = list.filter((t) => t.sourceId === sourceFilter);
-    if (albumFilter !== 'all') list = list.filter((t) => (t.album || 'Unknown Album') === albumFilter);
+    if (albumFilter !== 'all') list = list.filter((t) => albumKeyOf(t) === albumFilter);
     return sortTracks(list, sortMode, sortDir);
   }, [tracks, trackMap, albumFilter, sourceFilter, sortMode, sortDir, favOnly, favSet, playlistFilter, playlistIds]);
 
@@ -1217,10 +1199,7 @@ export default function App() {
     };
   }, [query, tracks]);
 
-  const recentlyAdded = useMemo(
-    () => [...tracks].sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0)).slice(0, 10),
-    [tracks]
-  );
+  const recentlyAdded = useMemo(() => recentlyAddedTracks(tracks), [tracks]);
 
   const totalDuration = useMemo(() => tracks.reduce((s, t) => s + (t.duration || 0), 0), [tracks]);
 

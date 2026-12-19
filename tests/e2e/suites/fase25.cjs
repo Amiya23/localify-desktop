@@ -84,6 +84,7 @@ module.exports = async function fase25(ctx) {
   const { cek } = lapor;
   const stateFile = path.join(userData, 'state.json');
   const libFile = path.join(userData, 'library.json');
+  const playlistsFile = path.join(userData, 'playlists.json');
 
   await ctx.buka(
     userData,
@@ -185,9 +186,9 @@ module.exports = async function fase25(ctx) {
       await ev(tutupDialog);
       await waitFor(ev, `!document.querySelector('.dialog')`, 3000);
 
-      const lib = bacaJson(libFile);
-      const manual = (lib?.playlists || []).find((p) => p.name === 'Uji Manual');
-      cek('id playlist manual terbaca dari library.json', !!manual, manual?.id);
+      const simpanan = bacaJson(playlistsFile);
+      const manual = (simpanan?.playlists || []).find((p) => p.name === 'Uji Manual');
+      cek('id playlist manual terbaca dari playlists.json', !!manual, manual?.id);
       if (manual) {
         await ev(
           `(() => {

@@ -52,7 +52,7 @@ test('unknown mode falls back to title sorting instead of throwing', () => {
 });
 
 test('SORT_MODES lists every supported option for the UI', () => {
-  assert.deepEqual(SORT_MODES.map((m) => m.id), ['title', 'artist', 'album', 'duration', 'year']);
+  assert.deepEqual(SORT_MODES.map((m) => m.id), ['title', 'artist', 'album', 'duration', 'year', 'added']);
 });
 
 test('missing fields do not crash the comparison', () => {

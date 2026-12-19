@@ -20,7 +20,7 @@ module.exports = async function ui(ctx) {
   fs.mkdirSync(musik, { recursive: true });
   ['01 - Alfa', '02 - Bravo', '03 - Charlie'].forEach((n, i) => buatWav(path.join(musik, `${n}.wav`), 1 + i));
 
-  await ctx.buka(ctx.userData('ui'), async ({ ev }) => {
+  await ctx.buka(ctx.userData('ui'), async ({ ev, info }) => {
     const scan = JSON.parse(await ev(`(async () => JSON.stringify(await window.api.scanLibrary(${js(musik)})))()`));
     const p = Object.fromEntries(scan.tracks.map((t) => [t.title, t.path]));
     await ev(`(async () => {
@@ -85,7 +85,43 @@ module.exports = async function ui(ctx) {
     await waitFor(ev, `!document.querySelector('.dialog') ? 'ok' : null`, 3000);
     const masih = await ev(`(async () => (await window.api.loadLibrary()).playlists.some((p) => p.name === 'Kibor'))()`);
     cek('Escape membatalkan penghapusan', masih === true);
+
+    /* playlist manual disimpan di playlists.json; edit tidak menulis ulang library.json */
+    const libFile = path.join(info.userData, 'library.json');
+    const plFile = path.join(info.userData, 'playlists.json');
+    cek('playlists.json dibuat', fs.existsSync(plFile));
+    const libSebelum = fs.statSync(libFile).mtimeMs;
+    await sleep(50);
+    await ev(`(async () => {
+      const pl = (await window.api.loadLibrary()).playlists.find((x) => x.name === 'Kibor');
+      await window.api.renamePlaylist(pl.id, 'Kibor 2');
+      return true;
+    })()`);
+    await sleep(300);
+    cek('edit playlist tidak menulis ulang library.json', fs.statSync(libFile).mtimeMs === libSebelum);
+    const isi = JSON.parse(fs.readFileSync(plFile, 'utf8'));
+    cek('perubahan tersimpan di playlists.json', isi.playlists.some((x) => x.name === 'Kibor 2'));
   });
+
+  /* migrasi: library.json versi lama berisi playlist, belum ada playlists.json */
+  const lama = ctx.userData('ui-migrasi');
+  fs.writeFileSync(
+    path.join(lama, 'library.json'),
+    JSON.stringify({ version: 2, sources: [], playlists: [{ id: 'pl_lama', name: 'Dari Versi Lama', kind: 'manual', paths: [], createdAt: 1 }] })
+  );
+  await ctx.buka(lama, async ({ ev }) => {
+    const ada = await waitFor(
+      ev,
+      `[...document.querySelectorAll('.side-title')].some((n) => n.textContent === 'Dari Versi Lama') ? 'ada' : null`,
+      20000
+    );
+    cek('migrasi: playlist dari library.json lama tetap tampil', ada === 'ada');
+  });
+  const pindah = path.join(lama, 'playlists.json');
+  cek(
+    'migrasi: playlist dipindah ke playlists.json',
+    fs.existsSync(pindah) && JSON.parse(fs.readFileSync(pindah, 'utf8')).playlists[0].name === 'Dari Versi Lama'
+  );
 
   return lapor;
 };

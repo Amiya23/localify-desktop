@@ -101,6 +101,9 @@ async function scanFolder(root, opts) {
   const { coverDir, onProgress } = opts;
   const cached = opts.cached && typeof opts.cached === 'object' ? opts.cached : {};
   const files = await walk(root, []);
+  /* Waktu masuk library untuk file baru di scan ini (satu nilai untuk semua,
+   * urutan di antaranya ditentukan waktu modifikasi). */
+  const scanTime = Number.isFinite(opts.now) ? opts.now : Date.now();
   const tracks = [];
   const mm = await import('music-metadata');
   let done = 0;
@@ -109,7 +112,11 @@ async function scanFolder(root, opts) {
   async function readOne(file) {
     const st = await fsp.stat(file);
     const hit = cached[file];
-    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit;
+    /* Cache lama belum punya addedAt: pakai waktu modifikasi seperti dulu. */
+    const addedAt = hit ? hit.addedAt || hit.mtimeMs || scanTime : scanTime;
+    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+      return hit.addedAt ? hit : { ...hit, addedAt };
+    }
 
     let meta = null;
     try {
@@ -150,7 +157,8 @@ async function scanFolder(root, opts) {
       lossless: !!fmt.lossless,
       cover,
       mtimeMs: st.mtimeMs,
-      size: st.size
+      size: st.size,
+      addedAt
     };
   }
 
