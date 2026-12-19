@@ -1,0 +1,41 @@
+name: Release
+
+# Tag versi (mis. v1.2.0) -> uji, build installer + portable, terbitkan ke
+# GitHub Releases. Aplikasi yang terpasang lewat installer membaca latest.yml
+# dari rilis ini untuk pembaruan otomatis.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & publish
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: node node_modules/electron/install.js
+
+      - name: Versi tag harus sama dengan package.json
+        shell: bash
+        run: |
+          v="$(node -p "require('./package.json').version")"
+          if [ "v$v" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME tidak cocok dengan package.json ($v)"; exit 1
+          fi
+
+      - run: npm run lint
+      - run: npm test
+      - run: npm run e2e
+
+      - name: Build & publish
+        run: npm run build:renderer && npx electron-builder --win --publish always
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

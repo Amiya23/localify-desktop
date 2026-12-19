@@ -29,6 +29,14 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('library:changed', handler);
     return () => ipcRenderer.removeListener('library:changed', handler);
   },
+  /* pembaruan otomatis */
+  onUpdateReady: (cb) => {
+    const handler = (_e, info) => cb(info);
+    ipcRenderer.on('update:ready', handler);
+    return () => ipcRenderer.removeListener('update:ready', handler);
+  },
+  pendingUpdate: () => ipcRenderer.invoke('update:pending'),
+  installUpdate: () => ipcRenderer.invoke('update:install'),
   readState: () => ipcRenderer.invoke('state:read'),
   writeState: (state) => ipcRenderer.invoke('state:write', state),
   patchState: (patch) => ipcRenderer.invoke('state:patch', patch),

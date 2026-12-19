@@ -1,6 +1,6 @@
 {
   "name": "localify-desktop",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "Localify Desktop — a fast local music player",
   "main": "electron/main.js",
   "author": "Dhiandra Pradika",
@@ -20,6 +20,7 @@
     "lint": "eslint ."
   },
   "dependencies": {
+    "electron-updater": "^6.8.11",
     "music-metadata": "^11.16.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
@@ -89,10 +90,23 @@
     },
     "portable": {
       "artifactName": "Localify-Portable-${version}.exe"
-    }
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Amiya23",
+        "repo": "localify-desktop",
+        "releaseType": "release"
+      }
+    ]
   },
   "allowScripts": {
     "electron@45.5.0": true,
     "esbuild@0.21.5": true
+  },
+  "overrides": {
+    "electron-updater": {
+      "semver": "^7.8.6"
+    }
   }
 }
