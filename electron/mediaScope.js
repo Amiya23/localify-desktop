@@ -67,4 +67,20 @@ function isAllowedMediaPath(filePath, ctx) {
   return false;
 }
 
-module.exports = { isAllowedMediaPath };
+/**
+ * Apakah `target` berada di dalam salah satu folder library. Dipakai IPC yang
+ * menerima path dari renderer (lirik, "Buka di Explorer", tambah ke playlist)
+ * supaya kanal itu tidak bisa dipakai menyentuh file sembarang.
+ */
+function isInsideAnyRoot(target, roots) {
+  if (typeof target !== 'string' || !target.trim()) return false;
+  const list = Array.isArray(roots) ? roots.filter((r) => typeof r === 'string' && r) : [];
+  return list.some((root) => isInside(target, root));
+}
+
+/** Kunci pembanding path: absolut, tanpa pemisah di akhir, huruf kecil di Windows. */
+function pathKey(p) {
+  return normalize(String(p || ''));
+}
+
+module.exports = { isAllowedMediaPath, isInsideAnyRoot, pathKey, AUDIO_EXT, IMAGE_EXT };

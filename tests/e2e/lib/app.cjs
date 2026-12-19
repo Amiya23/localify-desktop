@@ -37,11 +37,18 @@ function periksaBuild(mode) {
   return { exe, args: ['.'] };
 }
 
-function jalankan(mode, userData, port) {
+function jalankan(mode, userData, port, { allowAnyRoot = true } = {}) {
   const { exe, args } = periksaBuild(mode);
   const child = spawn(
     exe,
-    [`--remote-debugging-port=${port}`, `--user-data-dir=${userData}`, ...args],
+    /* --allow-any-scan-root: suite memindai folder sementara langsung lewat
+     * window.api.scanLibrary tanpa dialog "Tambah folder". */
+    [
+      `--remote-debugging-port=${port}`,
+      `--user-data-dir=${userData}`,
+      ...(allowAnyRoot ? ['--allow-any-scan-root'] : []),
+      ...args
+    ],
     { cwd: REPO, stdio: ['ignore', 'pipe', 'pipe'] }
   );
 

@@ -11,7 +11,6 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const zlib = require('node:zlib');
 
 const ROOT = path.join(__dirname, '..');
 const MAIN = path.join(ROOT, 'electron', 'main.js');
@@ -119,7 +118,7 @@ test('updateThumbar melaporkan GAGAL kalau setThumbarButtons mengembalikan false
   };
   const r = updateThumbar(palsu, IKON, { isPlaying: false }, (m) => catatan.push(m));
   assert.strictEqual(r.ok, false, 'harus melaporkan gagal, bukan sukses');
-  assert.match(r.alasan, /ditolak/i);
+  assert.match(r.reason, /ditolak/i);
   assert.ok(catatan.some((m) => /false/.test(m)), 'hasil sebenarnya harus dicatat');
 });
 
@@ -146,7 +145,7 @@ test('updateThumbar menolak dengan jelas kalau berkas ikon hilang', () => {
     catatan.push(m)
   );
   assert.strictEqual(r.ok, false);
-  assert.match(r.alasan, /ikon hilang/i);
+  assert.match(r.reason, /ikon hilang/i);
 });
 
 test('updateThumbar TIDAK memasang tombol saat window belum tampil', () => {
@@ -166,7 +165,7 @@ test('updateThumbar TIDAK memasang tombol saat window belum tampil', () => {
   };
   const r = updateThumbar(palsu, IKON, { isPlaying: false });
   assert.strictEqual(r.ok, false);
-  assert.match(r.alasan, /belum tampil/i);
+  assert.match(r.reason, /belum tampil/i);
   assert.strictEqual(dipanggil, 0, 'setThumbarButtons tidak boleh dipanggil');
 });
 
@@ -186,7 +185,7 @@ test('updateThumbar menolak ikon yang gagal dimuat (NativeImage kosong)', () => 
     isEmpty: () => true
   }));
   assert.strictEqual(r.ok, false);
-  assert.match(r.alasan, /tidak terbaca/i);
+  assert.match(r.reason, /tidak terbaca/i);
   assert.strictEqual(dipanggil, 0);
 });
 
@@ -205,10 +204,18 @@ test('buildThumbarButtons memakai pemuat ikon (NativeImage di produksi)', () => 
 
 test('main.js memasang ulang thumbar setelah window tampil', () => {
   const main = fs.readFileSync(MAIN, 'utf8');
-  assert.match(main, /mainWindow\.once\('ready-to-show',\s*\(\)\s*=>\s*\{[\s\S]{0,160}pasangThumbar\(\)/);
-  assert.match(main, /mainWindow\.on\('show',\s*\(\)\s*=>\s*pasangThumbar\(\)\)/);
+  assert.match(main, /mainWindow\.once\('ready-to-show',\s*\(\)\s*=>\s*\{[\s\S]{0,160}applyThumbar\(\)/);
+  assert.match(main, /mainWindow\.on\('show',\s*\(\)\s*=>\s*applyThumbar\(\)\)/);
   assert.match(main, /nativeImage\.createFromPath/);
   /* Bug lama: updateThumbar mengembalikan objek {ok}, bukan boolean. */
-  assert.match(main, /if \(!hasil\.ok &&/);
-  assert.doesNotMatch(main, /hasil === false/);
+  assert.match(main, /if \(!result\.ok &&/);
+  assert.doesNotMatch(main, /result === false/);
+});
+
+test('isExpectedSkip hanya untuk window yang belum siap', () => {
+  const { isExpectedSkip } = require('../electron/thumbar.js');
+  assert.strictEqual(isExpectedSkip({ ok: false, reason: 'window belum tampil' }), true);
+  assert.strictEqual(isExpectedSkip({ ok: false, reason: 'window sedang minimized' }), true);
+  assert.strictEqual(isExpectedSkip({ ok: false, reason: 'ditolak Windows' }), false);
+  assert.strictEqual(isExpectedSkip({ ok: true, reason: 'terpasang' }), false);
 });

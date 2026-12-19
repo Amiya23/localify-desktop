@@ -7,9 +7,19 @@ satu playlist; tidak ada akun, tidak ada streaming, tidak ada telemetri.
 
 ```powershell
 npm install
-npm run dev      # build renderer lalu jalankan Electron
+npm run dev      # Vite dev server (HMR) + Electron
+npm start        # build renderer lalu jalankan Electron (seperti produksi)
 npm test         # unit test (node --test)
+npm run lint     # ESLint (renderer, main process, tes)
 ```
+
+`npm run dev` memuat UI dari dev server, jadi perubahan di `src/` langsung
+tampil. Perubahan di `electron/` tetap butuh restart. Mode dev memakai folder
+data terpisah (`%APPDATA%\localify-desktop-dev`) supaya library asli tidak
+tersentuh; `npm start` memakai folder data asli.
+
+CI (`.github/workflows/ci.yml`) menjalankan lint, unit test, build renderer,
+dan suite e2e di Windows untuk setiap push ke `main` dan pull request.
 
 ## Verifikasi e2e
 
@@ -22,6 +32,9 @@ npm run e2e -- --suite library --music "D:\Musik"
 
 Suite memakai `--user-data-dir` dan folder musik sementara di `%TEMP%`, jadi
 library asli tidak disentuh. Folder uji tetap disimpan dengan `--keep`.
+Aplikasi dijalankan dengan `--allow-any-scan-root` supaya suite bisa memindai
+folder sementara tanpa dialog; tanpa switch itu, main process hanya mau memindai
+folder yang dipilih lewat dialog "Tambah folder" atau yang sudah terdaftar.
 
 | Suite | Isi |
 |---|---|
@@ -29,6 +42,7 @@ library asli tidak disentuh. Folder uji tetap disimpan dengan `--keep`.
 | `fase25` | validasi nama, fokus & kontras dialog, playlist folder yang dihapus (termasuk restart) |
 | `edge` | komposisi IME dan nama di atas 60 karakter |
 | `playback` | pindai → putar → `<audio>` benar-benar berjalan |
+| `stabil` | `app://`, urutan & persistensi playlist manual, penulisan state bersamaan, Range suffix, batas IPC, pemulihan `library.json` rusak, scan tanpa dialog ditolak |
 | `library` | opsional (`--music`): pindai folder asli, cek cover |
 | `smtc` | opsional (`--suite smtc`): overlay media Windows — posisi, durasi, artwork |
 
@@ -75,8 +89,15 @@ diabaikan git.
   advisory (`npm audit --omit=dev` → 0).
 - Advisory yang tersisa hanya di rantai `devDependencies` (electron-builder →
   node-gyp/tar, total 8) dan tidak ikut ke installer.
+- UI dimuat lewat skema `app://localify/` (bukan `file://`), jadi `'self'` di
+  CSP hanya mencakup isi `dist/`, bukan seluruh disk.
 - Skema `lm://` memakai `corsEnabled` + header `Access-Control-Allow-Origin`
   karena Chromium baru menolak `fetch()` lintas skema tanpa CORS eksplisit.
+  Path dicek dua kali (leksikal dan setelah `realpath`) terhadap folder library,
+  jadi junction/symlink tidak bisa dipakai keluar dari library. Cover juga
+  disajikan lewat `lm://` (field `coverUrl`).
+- IPC yang menerima path dari renderer (scan, lirik, "Buka di Explorer", tambah
+  ke playlist) dibatasi ke folder library / folder yang dipilih lewat dialog.
 - Uninstaller menghapus folder instalasi sampai bersih lewat hook
   `build/installer.nsh` (folder tidak boleh menjadi cwd proses uninstaller).
 - Tombol taskbar (sebelumnya / putar-jeda / berikutnya) hanya dipasang setelah
@@ -89,9 +110,29 @@ Semua data ada di `%APPDATA%\localify-desktop` (`state.json`, `library.json`,
 `covers/`). Uninstaller **tidak** menghapus folder ini, jadi library tetap utuh
 saat aplikasi di-uninstall atau dipasang ulang.
 
+- `state.json` dan `library.json` ditulis secara atomik (`.tmp` → `rename`) dan
+  diantrekan, jadi crash di tengah penulisan tidak merusak berkas dan dua
+  penulisan bersamaan tidak saling menimpa. Versi sebelumnya disimpan sebagai
+  `.bak`; berkas yang rusak dipulihkan dari situ saat start, atau disalin ke
+  `*.corrupt-<waktu>` kalau `.bak` tidak ada. Kejadiannya dicatat di `error.log`.
+- Cover disimpan sekali per gambar (nama = hash isi), dan cover yang tidak lagi
+  dipakai lagu mana pun dibersihkan otomatis.
+- Preferensi (volume, tema, dll.) disimpan dengan debounce 300 ms; saat keluar,
+  aplikasi menunggu perubahan tertunda selesai ditulis.
+
 ## Struktur
 
-- `src/` — renderer React (UI, state, pemutar audio)
-- `electron/` — main process, preload, helper yang bisa diuji terpisah
+- `src/` — renderer React
+  - `App.jsx` — state & logika (library, playlist, pemutaran, antrian)
+  - `views/` — Beranda, Cari, Koleksi
+  - `components/` — title bar, sidebar, player, panel antrian & lirik
+  - `hooks/` — sleep timer, lirik, Media Session
+  - `*.mjs` — logika murni yang diuji unit test (antrian, urutan, persist, virtualisasi, …)
+- `electron/` — main process
+  - `main.js` — window, tray, IPC
+  - `mediaProtocol.js`, `appProtocol.js` — skema `lm://` dan `app://`
+  - `scanner.js`, `watcher.js` — pemindai folder & pengawas perubahan
+  - `jsonStore.js` — penyimpanan JSON atomik
+  - helper murni lain (`library.js`, `playlists.js`, `mediaScope.js`, …)
 - `tests/` — unit test (`*.test.mjs`) dan `tests/e2e/` (suite CDP)
 - `scripts/` — alat bantu build (sertifikat, ikon thumbar)

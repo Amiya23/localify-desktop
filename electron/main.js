@@ -1,3 +1,4 @@
+'use strict';
 const {
   app,
   BrowserWindow,
@@ -9,58 +10,12 @@ const {
   Menu,
   Tray
 } = require('electron');
-const {
-  buildTrayMenuTemplate,
-  buildTrayTooltip,
-  normalizePlayback
-} = require('./trayMenu.js');
-const { AUMID, updateThumbar } = require('./thumbar.js');
 const path = require('node:path');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
-const crypto = require('node:crypto');
-const { Readable } = require('node:stream');
 
-let tray = null;
-let appIsQuitting = false;
-let trayPlayback = { title: '', artist: '', isPlaying: false };
-
-function restoreMainWindow() {
-  if (!mainWindow || mainWindow.isDestroyed()) createWindow();
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show();
-  mainWindow.focus();
-}
-
-function updateTrayMenu() {
-  if (!tray) return;
-  tray.setToolTip(buildTrayTooltip(trayPlayback));
-
-  const playbackActions = {
-    open: restoreMainWindow,
-    toggle: () => sendTrayCommand('toggle-playback'),
-    next: () => sendTrayCommand('next-track'),
-    quit: () => app.quit()
-  };
-
-  tray.setContextMenu(
-    Menu.buildFromTemplate(buildTrayMenuTemplate(trayPlayback, playbackActions))
-  );
-}
-
-function sendTrayCommand(command) {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('tray:command', command);
-  }
-}
-
-function createTray() {
-  if (tray) return;
-  tray = new Tray(path.join(__dirname, '..', 'build', 'icon.ico'));
-  tray.on('click', restoreMainWindow);
-  updateTrayMenu();
-}
-
+const { buildTrayMenuTemplate, buildTrayTooltip, normalizePlayback } = require('./trayMenu.js');
+const { AUMID, updateThumbar, isExpectedSkip } = require('./thumbar.js');
 const {
   addOrUpdateSource,
   removeSourceById,
@@ -80,29 +35,100 @@ const {
 } = require('./playlists');
 const { mergeState } = require('./stateMerge');
 const { lrcCandidates } = require('./lrc');
-const { isAllowedMediaPath } = require('./mediaScope');
+const { isInsideAnyRoot, pathKey } = require('./mediaScope');
+const { createMediaHandler, mediaUrlFor } = require('./mediaProtocol');
+const { scanFolder, pruneCovers } = require('./scanner');
+const { createFolderWatcher } = require('./watcher');
+const { createJsonStore } = require('./jsonStore');
+const { APP_SCHEME, APP_URL, createAppHandler } = require('./appProtocol');
 
-const AUDIO_EXT = new Set(['.mp3', '.m4a', '.flac', '.wav', '.ogg', '.opus', '.aac', '.wma']);
-const COVER_CACHE = path.join(app.getPath('userData'), 'covers');
-const STATE_FILE = path.join(app.getPath('userData'), 'state.json');
-const LIBRARY_FILE = path.join(app.getPath('userData'), 'library.json');
+/* ------------------------------------------------------------------ *
+ * Lokasi & konfigurasi
+ * ------------------------------------------------------------------ */
+/* `npm run dev` menjalankan Vite dev server dan memberi URL-nya lewat env.
+ * Hanya dihormati di build pengembangan, tidak pernah di aplikasi terpaket. */
+const DEV_URL = !app.isPackaged && process.env.LOCALIFY_DEV_URL ? process.env.LOCALIFY_DEV_URL : null;
 
+/* Mode dev memakai folder data sendiri supaya kode yang sedang dikerjakan
+ * tidak menyentuh library asli di %APPDATA%\localify-desktop. Harus diset
+ * sebelum getPath('userData') pertama. --user-data-dir tetap menang. */
+if (DEV_URL && !app.commandLine.hasSwitch('user-data-dir')) {
+  app.setPath('userData', path.join(app.getPath('appData'), 'localify-desktop-dev'));
+}
+
+const USER_DATA = app.getPath('userData');
+const COVER_CACHE = path.join(USER_DATA, 'covers');
+const STATE_FILE = path.join(USER_DATA, 'state.json');
+const LIBRARY_FILE = path.join(USER_DATA, 'library.json');
+const DIST_DIR = path.join(__dirname, '..', 'dist');
+const ICON_PATH = path.join(__dirname, '..', 'build', 'icon.ico');
+const THUMBAR_DIR = path.join(__dirname, '..', 'build', 'thumbar');
+
+/* Suite e2e memindai folder sementara langsung lewat window.api tanpa dialog.
+ * Switch ini hanya bisa diberikan oleh yang menjalankan proses (bukan
+ * renderer), jadi tidak membuka jalur baru bagi halaman yang disusupi. */
+const ALLOW_ANY_SCAN_ROOT = app.commandLine.hasSwitch('allow-any-scan-root');
+
+const MAX_PLAYLIST_NAME = 60;
+
+function appendLog(fileName, message) {
+  try {
+    fs.appendFileSync(
+      path.join(USER_DATA, fileName),
+      `[${new Date().toISOString()}] ${message}\n`,
+      'utf8'
+    );
+  } catch {
+    /* tidak bisa menulis log pun tidak boleh melempar */
+  }
+}
+
+const logError = (message) => appendLog('error.log', message);
+
+const stateStore = createJsonStore(STATE_FILE, { pretty: true, onEvent: logError });
+const libraryStore = createJsonStore(LIBRARY_FILE, { onEvent: logError });
+
+/* ------------------------------------------------------------------ *
+ * State proses utama
+ * ------------------------------------------------------------------ */
 let mainWindow = null;
-let scanInFlight = false;
-/* Daftar folder yang sudah dipindai. Setiap folder = satu playlist. */
-let sources = [];
+let tray = null;
+let appIsQuitting = false;
+let quitPrepared = false;
+let trayPlayback = { title: '', artist: '', isPlaying: false };
 
-/* Folder library yang terdaftar — dipakai sebagai batas akses lm://. */
+/** Daftar folder yang sudah dipindai. Setiap folder = satu playlist. */
+let sources = [];
+/** Playlist manual: pilihan lagu lintas folder. */
+let playlists = [];
+let libraryLoaded = false;
+
+/** Folder yang dipilih user lewat dialog (pathKey) — syarat sebelum dipindai. */
+const approvedRoots = new Set();
+
+function sendToRenderer(channel, payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload);
+  }
+}
+
+/** Folder library yang terdaftar — dipakai sebagai batas akses lm:// dan IPC. */
 function libraryRoots() {
   return sources.map((s) => s && s.path).filter((p) => typeof p === 'string' && p);
 }
-let playlists = [];
+
+function isPlainObject(v) {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
 
 /* ------------------------------------------------------------------ *
- * Protocol: lm://media/?p=<base64url>  ->  streams a local file
- * Manual Range handling so <audio> seeking works instantly.
+ * Protokol
  * ------------------------------------------------------------------ */
 protocol.registerSchemesAsPrivileged([
+  {
+    scheme: APP_SCHEME,
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true }
+  },
   {
     scheme: 'lm',
     privileges: {
@@ -112,339 +138,293 @@ protocol.registerSchemesAsPrivileged([
       /* Chromium baru menegakkan CORS untuk skema kustom: tanpa ini fetch()
        * dari renderer gagal "Failed to fetch" walau <audio>/<img> tetap jalan. */
       corsEnabled: true,
-      stream: true,
-      bypassCSP: true
+      stream: true
+      /* bypassCSP sengaja TIDAK dipakai: CSP di index.html sudah mengizinkan lm:. */
     }
   }
 ]);
 
-/* Header untuk semua respons lm://. Origin pemanggil hanya bisa renderer
- * aplikasi ini (navigasi luar diblokir, skema tidak dikenal browser lain). */
-const MEDIA_HEADERS = { 'Access-Control-Allow-Origin': '*' };
-
-function encodePath(p) {
-  return encodeURIComponent(p);
-}
-
-function mimeFor(ext) {
-  switch (ext.toLowerCase()) {
-    case '.mp3': return 'audio/mpeg';
-    case '.m4a':
-    case '.aac': return 'audio/mp4';
-    case '.flac': return 'audio/flac';
-    case '.wav': return 'audio/wav';
-    case '.ogg':
-    case '.opus': return 'audio/ogg';
-    case '.wma': return 'audio/x-ms-wma';
-    case '.jpg':
-    case '.jpeg': return 'image/jpeg';
-    case '.png': return 'image/png';
-    case '.webp': return 'image/webp';
-    default: return 'application/octet-stream';
-  }
-}
-
-async function handleMedia(request) {
-  try {
-    const url = new URL(request.url);
-    const encoded = url.searchParams.get('p');
-    if (!encoded) return new Response('missing path', { status: 400, headers: MEDIA_HEADERS });
-    /* searchParams.get() sudah men-decode sekali. Jangan di-decode lagi:
-     * nama file berisi "%41" akan berubah jadi "A" dan gagal dibuka. */
-    const filePath = encoded;
-
-    /* Tanpa batas ini, renderer (atau halaman apa pun yang berhasil dimuat di
-     * jendela) bisa membaca file sembarang di disk lewat lm://. */
-    if (!isAllowedMediaPath(filePath, { roots: libraryRoots(), userData: app.getPath('userData') })) {
-      return new Response('forbidden', { status: 403, headers: MEDIA_HEADERS });
-    }
-
-    let stat;
-    try {
-      stat = await fsp.stat(filePath);
-    } catch {
-      return new Response('not found', { status: 404, headers: MEDIA_HEADERS });
-    }
-    if (!stat.isFile()) return new Response('not a file', { status: 404, headers: MEDIA_HEADERS });
-
-    const total = stat.size;
-    const type = mimeFor(path.extname(filePath));
-    const range = request.headers.get('range');
-
-    if (range) {
-      const m = /bytes=(\d*)-(\d*)/.exec(range);
-      let start = m && m[1] ? parseInt(m[1], 10) : 0;
-      let end = m && m[2] ? parseInt(m[2], 10) : total - 1;
-      if (Number.isNaN(start) || start < 0) start = 0;
-      if (Number.isNaN(end) || end >= total) end = total - 1;
-      if (start > end) {
-        return new Response(null, {
-          status: 416,
-          headers: { ...MEDIA_HEADERS, 'Content-Range': `bytes */${total}` }
-        });
-      }
-      const nodeStream = fs.createReadStream(filePath, { start, end });
-      return new Response(Readable.toWeb(nodeStream), {
-        status: 206,
-        headers: {
-          ...MEDIA_HEADERS,
-          'Content-Type': type,
-          'Content-Length': String(end - start + 1),
-          'Content-Range': `bytes ${start}-${end}/${total}`,
-          'Accept-Ranges': 'bytes',
-          'Cache-Control': 'no-store'
-        }
-      });
-    }
-
-    const nodeStream = fs.createReadStream(filePath);
-    return new Response(Readable.toWeb(nodeStream), {
-      status: 200,
-      headers: {
-        ...MEDIA_HEADERS,
-        'Content-Type': type,
-        'Content-Length': String(total),
-        'Accept-Ranges': 'bytes',
-        'Cache-Control': 'no-store'
-      }
-    });
-  } catch (err) {
-    return new Response('error: ' + err.message, { status: 500 });
-  }
-}
+const handleMedia = createMediaHandler({ getRoots: libraryRoots, userData: USER_DATA });
+const handleApp = createAppHandler(DIST_DIR);
 
 /* ------------------------------------------------------------------ *
- * Library scanning
+ * Persistensi
  * ------------------------------------------------------------------ */
-async function walk(dir, out, depth = 0) {
-  if (depth > 8) return out;
-  let entries;
+async function readState() {
   try {
-    entries = await fsp.readdir(dir, { withFileTypes: true });
+    const { data } = await stateStore.read();
+    return isPlainObject(data) ? data : {};
   } catch {
-    return out;
+    return {};
   }
-  for (const e of entries) {
-    if (e.name.startsWith('.')) continue;
-    const full = path.join(dir, e.name);
-    if (e.isDirectory()) {
-      await walk(full, out, depth + 1);
-    } else if (AUDIO_EXT.has(path.extname(e.name).toLowerCase())) {
-      out.push(full);
+}
+
+/**
+ * Gabungkan sebagian state ke disk. Atomik terhadap penulis lain karena
+ * baca-gabung-tulis berjalan di antrean store yang sama.
+ */
+async function updateState(patch) {
+  if (!isPlainObject(patch)) return false;
+  try {
+    await stateStore.update((current) => mergeState(current, patch));
+    return true;
+  } catch (err) {
+    logError(`gagal menyimpan state: ${err && err.message}`);
+    return false;
+  }
+}
+
+/** Simpan library. Snapshot diambil SEKARANG, penulisan diantrekan. */
+function saveCache() {
+  const snapshot = buildCache(sources, playlists);
+  return libraryStore.write(snapshot).then(
+    () => true,
+    (err) => {
+      logError(`gagal menyimpan library: ${err && err.message}`);
+      return false;
     }
-  }
-  return out;
+  );
 }
 
 async function loadCache() {
   let parsed = null;
   try {
-    const raw = await fsp.readFile(LIBRARY_FILE, 'utf8');
-    parsed = JSON.parse(raw);
-  } catch { /* belum ada cache */ }
-
+    parsed = (await libraryStore.read()).data;
+  } catch {
+    /* belum ada cache */
+  }
   const legacyRoot = parsed && parsed.version !== 2 ? await readState() : null;
   const migrated = migrateCache(parsed, legacyRoot && legacyRoot.folder);
   /* Map -> array, kalau tidak semua playlist tampil 0 lagu setelah restart. */
   return hydrateCache(migrated);
 }
 
-async function saveCache(nextSources) {
-  try {
-    await fsp.writeFile(
-      LIBRARY_FILE,
-      JSON.stringify(buildCache(nextSources, playlists)),
-      'utf8'
-    );
-  } catch { /* ignore */ }
+/* ------------------------------------------------------------------ *
+ * Data untuk renderer
+ * ------------------------------------------------------------------ */
+/** Semua lagu, plus URL cover lewat lm:// (bukan path mentah / file://). */
+function publicTracks(list = flattenTracks(sources)) {
+  for (const t of list) t.coverUrl = t.cover ? mediaUrlFor(t.cover) : null;
+  return list;
 }
 
-function cleanTitle(name) {
-  return name
-    .replace(/\s*[\[(](official|lyrics?|audio|video|hd|hq|remaster(ed)?|explicit|visualizer|mv)[^\])]*[\])]/gi, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+function trackIndex() {
+  const list = flattenTracks(sources);
+  const byPath = new Map();
+  const byId = new Map();
+  for (const t of list) {
+    byPath.set(String(t.path).toLowerCase(), t);
+    byId.set(t.id, t);
+  }
+  return { list, byPath, byId };
 }
 
-/** Parse "Artist - Title" style filenames as a fallback. */
-function parseFromFilename(filePath) {
-  const base = cleanTitle(path.basename(filePath, path.extname(filePath)));
-  const parts = base.split(' - ');
-  if (parts.length >= 2) {
+function publicSources() {
+  return sources.map((s) => {
+    const stats = sourceStats(s);
     return {
-      artist: parts[0].trim() || 'Unknown Artist',
-      title: parts.slice(1).join(' - ').trim() || base
+      id: s.id,
+      name: s.name,
+      path: s.path,
+      addedAt: s.addedAt,
+      count: stats.count,
+      totalSeconds: stats.totalSeconds
     };
-  }
-  return { artist: 'Unknown Artist', title: base };
+  });
 }
 
-async function extractCover(picture, key) {
-  if (!picture || !picture.data) return null;
-  const hash = crypto.createHash('sha1').update(key).update(picture.data).digest('hex');
-  const ext = (picture.format || '').includes('png') ? '.png' : '.jpg';
-  const out = path.join(COVER_CACHE, hash + ext);
-  try {
-    await fsp.access(out);
-    return out;
-  } catch { /* write it */ }
-  try {
-    await fsp.mkdir(COVER_CACHE, { recursive: true });
-    await fsp.writeFile(out, Buffer.from(picture.data));
-    return out;
-  } catch {
-    return null;
-  }
-}
-
-async function scanLibrary(root, onProgress, cachedTracks) {
-  const files = await walk(root, []);
-  /* Cache per-lagu milik folder ini saja; folder lain tidak disentuh. */
-  const cache = { tracks: cachedTracks && typeof cachedTracks === 'object' ? cachedTracks : {} };
-  const tracks = [];
-  const mm = await import('music-metadata');
-  let done = 0;
-
-  const CONCURRENCY = 8;
-  let cursor = 0;
-
-  async function worker() {
-    while (cursor < files.length) {
-      const idx = cursor++;
-      const file = files[idx];
-      try {
-        const st = await fsp.stat(file);
-        const cacheKey = file;
-        const cached = cache.tracks[cacheKey];
-        let entry;
-
-        if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
-          entry = cached;
-        } else {
-          let meta = null;
-          try {
-            meta = await mm.parseFile(file, { duration: true, skipCovers: false });
-          } catch { /* fall through to filename parsing */ }
-
-          const fallback = parseFromFilename(file);
-          const common = (meta && meta.common) || {};
-          const fmt = (meta && meta.format) || {};
-
-          const title = (common.title && String(common.title).trim()) || fallback.title;
-          const artist =
-            (common.artist && String(common.artist).trim()) ||
-            (Array.isArray(common.artists) && common.artists.join(', ')) ||
-            fallback.artist;
-          const album = (common.album && String(common.album).trim()) || 'Unknown Album';
-
-          let cover = null;
-          if (common.picture && common.picture.length) {
-            cover = await extractCover(common.picture[0], file + ':' + st.mtimeMs);
-          }
-
-          entry = {
-            id: crypto.createHash('sha1').update(file).digest('hex').slice(0, 16),
-            path: file,
-            fileName: path.basename(file),
-            title,
-            artist,
-            album,
-            albumArtist: (common.albumartist && String(common.albumartist).trim()) || artist,
-            year: common.year || null,
-            trackNo: common.track && common.track.no ? common.track.no : null,
-            duration: fmt.duration || 0,
-            bitrate: fmt.bitrate || null,
-            codec: fmt.codec || null,
-            lossless: !!fmt.lossless,
-            cover,
-            mtimeMs: st.mtimeMs,
-            size: st.size
-          };
-        }
-        tracks.push(entry);
-      } catch { /* skip unreadable file */ }
-
-      done++;
-      if (onProgress && (done % 8 === 0 || done === files.length)) {
-        onProgress({ done, total: files.length });
-      }
+/** Playlist manual dengan jumlah lagu yang benar-benar masih ada di disk. */
+function publicPlaylists() {
+  const { byPath, byId } = trackIndex();
+  return playlists.map((p) => {
+    const ids = playlistTrackIds(p, byPath);
+    let totalSeconds = 0;
+    for (const id of ids) {
+      const d = Number(byId.get(id)?.duration);
+      if (d > 0) totalSeconds += d;
     }
-  }
-
-  await Promise.all(Array.from({ length: CONCURRENCY }, worker));
-
-  tracks.sort((a, b) =>
-    a.title.localeCompare(b.title, 'id', { sensitivity: 'base' })
-  );
-  return { tracks };
+    return {
+      id: p.id,
+      name: p.name,
+      kind: p.kind || 'manual',
+      createdAt: p.createdAt,
+      count: ids.length,
+      totalSeconds
+    };
+  });
 }
 
 /* ------------------------------------------------------------------ *
- * Folder watcher — auto-refresh library saat ada lagu baru/hilang
+ * Nama playlist
  * ------------------------------------------------------------------ */
-/* Satu timer debounce per folder: perubahan di dua folder berbeda tidak boleh
- * saling membatalkan. */
-const watchTimers = new Map();
-const watchers = new Map();
-
-function watchFolder(root) {
-  if (watchers.has(root)) return;
-  try {
-    const w = fs.watch(root, { recursive: true, persistent: false }, (_evt, filename) => {
-      if (filename) {
-        const ext = path.extname(String(filename)).toLowerCase();
-        if (ext && !AUDIO_EXT.has(ext)) return;
-      }
-      // debounce: scan ulang sekali setelah perubahan mereda
-      const pending = watchTimers.get(root);
-      if (pending) clearTimeout(pending);
-      watchTimers.set(
-        root,
-        setTimeout(() => {
-          watchTimers.delete(root);
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('library:changed', root);
-          }
-        }, 1500)
-      );
-    });
-    w.on('error', () => { /* folder bisa hilang; abaikan */ });
-    watchers.set(root, w);
-  } catch { /* watch tidak didukung; abaikan */ }
+/**
+ * Validasi nama di main process. Renderer sudah memvalidasi, tapi kanal IPC
+ * juga harus menolak nama kosong/terlalu panjang/bentrok supaya tidak ada
+ * jalur yang menyimpan nama diam-diam terpotong. Nama dipakai bersama oleh
+ * playlist folder dan manual (satu sidebar), jadi bentrok dicek lintas jenis.
+ */
+function checkPlaylistName(raw, ignore = {}) {
+  const name = typeof raw === 'string' ? raw.trim() : '';
+  if (!name) return { error: 'Nama tidak boleh kosong' };
+  if (name.length > MAX_PLAYLIST_NAME) {
+    return { error: `Nama maksimal ${MAX_PLAYLIST_NAME} karakter` };
+  }
+  const key = name.toLowerCase();
+  const clash =
+    sources.some((s) => s.id !== ignore.sourceId && String(s.name).toLowerCase() === key) ||
+    playlists.some((p) => p.id !== ignore.playlistId && String(p.name).toLowerCase() === key);
+  if (clash) return { error: 'Nama sudah dipakai playlist lain' };
+  return { name };
 }
 
-function unwatch(root) {
-  if (root) {
-    const pending = watchTimers.get(root);
-    if (pending) { clearTimeout(pending); watchTimers.delete(root); }
-    const w = watchers.get(root);
-    if (w) { try { w.close(); } catch { /* ignore */ } watchers.delete(root); }
+/* ------------------------------------------------------------------ *
+ * Pemindaian (diantrekan) + pengawas folder + pembersihan cover
+ * ------------------------------------------------------------------ */
+const watcher = createFolderWatcher({
+  onChange: (root) => sendToRenderer('library:changed', root)
+});
+
+let scanChain = Promise.resolve();
+/** Scan yang sudah antre tapi belum mulai, per folder (pathKey). */
+const pendingScans = new Map();
+let scansRunning = 0;
+/* Urutan operasi: scan yang diantrekan SEBELUM folder-nya dihapus tidak boleh
+ * menghidupkan kembali playlist itu setelah selesai. */
+let opSeq = 0;
+const removedAtSeq = new Map();
+
+function isApprovedRoot(root) {
+  if (ALLOW_ANY_SCAN_ROOT) return true;
+  const key = pathKey(root);
+  return approvedRoots.has(key) || sources.some((s) => pathKey(s.path) === key);
+}
+
+async function scanIntoSource(root, name, seq) {
+  const id = sourceIdFor(root);
+  const existing = sources.find((s) => s.id === id);
+  const cached = existing && Array.isArray(existing.tracks)
+    ? Object.fromEntries(existing.tracks.map((t) => [t.path, t]))
+    : {};
+
+  const { tracks } = await scanFolder(root, {
+    coverDir: COVER_CACHE,
+    cached,
+    onProgress: (p) => sendToRenderer('library:progress', p)
+  });
+
+  if ((removedAtSeq.get(id) || 0) > seq) {
+    throw new Error('Playlist dihapus saat sedang dipindai');
+  }
+
+  const applied = addOrUpdateSource(sources, { path: root, name });
+  sources = applied.sources;
+  const target = sources.find((s) => s.id === applied.source.id);
+  if (target) target.tracks = tracks;
+
+  await saveCache();
+  watcher.watch(root);
+  schedulePrune();
+  return applied.source;
+}
+
+/**
+ * Antrekan scan. Scan kedua untuk folder yang sama selagi yang pertama belum
+ * mulai memakai hasil yang sama; selagi sudah berjalan, diantrekan lagi
+ * (file bisa berubah di tengah scan). Dulu permintaan kedua langsung ditolak
+ * "Scan sedang berjalan", sehingga refresh dari watcher bisa hilang.
+ */
+function enqueueScan(root, name) {
+  const key = pathKey(root);
+  if (name === undefined && pendingScans.has(key)) return pendingScans.get(key);
+  const seq = ++opSeq;
+  const job = scanChain.then(async () => {
+    if (pendingScans.get(key) === job) pendingScans.delete(key);
+    scansRunning++;
+    try {
+      return await scanIntoSource(root, name, seq);
+    } finally {
+      scansRunning--;
+    }
+  });
+  pendingScans.set(key, job);
+  scanChain = job.catch(() => {});
+  return job;
+}
+
+let pruneTimer = null;
+function schedulePrune(delay = 10000) {
+  if (pruneTimer) clearTimeout(pruneTimer);
+  pruneTimer = setTimeout(runPrune, delay);
+}
+
+async function runPrune() {
+  pruneTimer = null;
+  /* Jangan hapus cover selagi ada scan: cover barunya belum tercatat di sources. */
+  if (scansRunning || pendingScans.size) {
+    schedulePrune();
     return;
   }
-  for (const [, t] of watchTimers) clearTimeout(t);
-  watchTimers.clear();
-  for (const [, w] of watchers) { try { w.close(); } catch { /* ignore */ } }
-  watchers.clear();
+  const refs = [];
+  for (const s of sources) {
+    for (const t of Array.isArray(s.tracks) ? s.tracks : []) if (t && t.cover) refs.push(t.cover);
+  }
+  try {
+    await pruneCovers(COVER_CACHE, refs);
+  } catch (err) {
+    logError(`gagal membersihkan cover: ${err && err.message}`);
+  }
 }
 
 /* ------------------------------------------------------------------ *
- * State (favorites, playlists, prefs)
+ * Tray & thumbar
  * ------------------------------------------------------------------ */
-async function readState() {
-  try {
-    const raw = await fsp.readFile(STATE_FILE, 'utf8');
-    return JSON.parse(raw);
-  } catch {
-    return {};
-  }
+function restoreMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
 }
-async function writeState(state) {
-  try {
-    await fsp.writeFile(STATE_FILE, JSON.stringify(state, null, 2), 'utf8');
-    return true;
-  } catch {
-    return false;
+
+function sendTrayCommand(command) {
+  sendToRenderer('tray:command', command);
+}
+
+function updateTrayMenu() {
+  if (!tray) return;
+  tray.setToolTip(buildTrayTooltip(trayPlayback));
+  const actions = {
+    open: restoreMainWindow,
+    toggle: () => sendTrayCommand('toggle-playback'),
+    next: () => sendTrayCommand('next-track'),
+    quit: () => app.quit()
+  };
+  tray.setContextMenu(Menu.buildFromTemplate(buildTrayMenuTemplate(trayPlayback, actions)));
+}
+
+function createTray() {
+  if (tray) return;
+  tray = new Tray(ICON_PATH);
+  tray.on('click', restoreMainWindow);
+  updateTrayMenu();
+}
+
+/* Terapkan thumbar. setThumbarButtons mengembalikan false tanpa melempar
+   error, jadi kegagalan dicatat sekali agar tidak senyap. */
+let thumbarFailureLogged = false;
+function applyThumbar() {
+  const result = updateThumbar(
+    mainWindow,
+    THUMBAR_DIR,
+    trayPlayback,
+    null,
+    (file) => nativeImage.createFromPath(file)
+  );
+  if (result.ok) thumbarFailureLogged = false;
+  if (!result.ok && !isExpectedSkip(result) && !thumbarFailureLogged) {
+    thumbarFailureLogged = true;
+    appendLog('thumbar.log', `thumbar gagal: ${result.reason}`);
   }
+  return result;
 }
 
 /* ------------------------------------------------------------------ *
@@ -460,7 +440,7 @@ function createWindow() {
     frame: false,
     backgroundColor: '#0B0B0B',
     title: 'Localify',
-    icon: path.join(__dirname, '..', 'build', 'icon.ico'),
+    icon: ICON_PATH,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -468,24 +448,26 @@ function createWindow() {
       /* Preload hanya memakai contextBridge/ipcRenderer, jadi renderer bisa
        * dikurung penuh di sandbox Chromium. */
       sandbox: true,
+      webviewTag: false,
       spellcheck: false
     }
   });
 
-  mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+  mainWindow.loadURL(DEV_URL || APP_URL);
 
   mainWindow.once('ready-to-show', () => {
     mainWindow.show();
     /* Toolbar baru bisa dipasang setelah window punya tombol taskbar. */
-    pasangThumbar();
+    applyThumbar();
+    createTray();
   });
 
   /* Setelah hide (tutup ke tray) Electron membuang status toolbar; pasang lagi
      setiap kali window tampil kembali. */
-  mainWindow.on('show', () => pasangThumbar());
+  mainWindow.on('show', () => applyThumbar());
 
-  mainWindow.on('maximize', () => mainWindow.webContents.send('window:state', { maximized: true }));
-  mainWindow.on('unmaximize', () => mainWindow.webContents.send('window:state', { maximized: false }));
+  mainWindow.on('maximize', () => sendToRenderer('window:state', { maximized: true }));
+  mainWindow.on('unmaximize', () => sendToRenderer('window:state', { maximized: false }));
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     /* Hanya http/https yang dibuka di browser luar; skema lain diabaikan. */
@@ -503,6 +485,7 @@ function createWindow() {
       if (/^https?:\/\//i.test(url)) shell.openExternal(url);
     }
   });
+  mainWindow.webContents.on('will-attach-webview', (event) => event.preventDefault());
 
   /* Tolak semua permintaan izin (kamera, mikrofon, lokasi, notifikasi, ...).
    * Dua handler: "check" dipakai untuk API yang bertanya lebih dulu tanpa
@@ -524,77 +507,42 @@ function createWindow() {
   });
 
   mainWindow.webContents.on('did-finish-load', () => {
-    mainWindow.webContents.send('tray:command', 'sync-request');
+    sendToRenderer('tray:command', 'sync-request');
   });
-
-  mainWindow.once('ready-to-show', () => createTray());
 }
 
 /* ------------------------------------------------------------------ *
- * IPC
+ * IPC: window, tray
  * ------------------------------------------------------------------ */
 ipcMain.on('tray:playback-state', (_event, payload) => {
-  if (!payload || typeof payload !== 'object') return;
+  if (!isPlainObject(payload)) return;
   trayPlayback = normalizePlayback(payload);
   updateTrayMenu();
-  pasangThumbar();
+  applyThumbar();
 });
 
 ipcMain.on('tray:command-result', (_event, payload) => {
   if (payload?.command === 'toggle-playback' && typeof payload.isPlaying === 'boolean') {
     trayPlayback.isPlaying = payload.isPlaying;
     updateTrayMenu();
-    pasangThumbar();
+    applyThumbar();
   }
 });
-
-/* Terapkan thumbar. setThumbarButtons mengembalikan false tanpa melempar
-   error, jadi kegagalan dicatat sekali agar tidak senyap. */
-function pasangThumbar() {
-  const hasil = updateThumbar(
-    mainWindow,
-    path.join(__dirname, '..', 'build', 'thumbar'),
-    trayPlayback,
-    null,
-    (file) => nativeImage.createFromPath(file)
-  );
-  const lewati =
-    !hasil.ok &&
-    (hasil.alasan === 'window belum tampil' || hasil.alasan === 'window sedang minimized');
-  if (hasil.ok) pasangThumbar.sudahLapor = false;
-  if (!hasil.ok && !lewati && !pasangThumbar.sudahLapor) {
-    pasangThumbar.sudahLapor = true;
-    try {
-      fs.appendFileSync(
-        path.join(app.getPath('userData'), 'thumbar.log'),
-        `${new Date().toISOString()} thumbar gagal: ${hasil.alasan}\n`
-      );
-    } catch { /* abaikan */ }
-  }
-  return hasil;
-}
 
 ipcMain.on('window:close', () => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
 });
-ipcMain.on('window:minimize', () => mainWindow && mainWindow.minimize());
+ipcMain.on('window:minimize', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.minimize();
+});
 ipcMain.on('window:toggleMaximize', () => {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMaximized()) mainWindow.unmaximize();
   else mainWindow.maximize();
 });
 
-app.on('before-quit', () => {
-  appIsQuitting = true;
-  unwatch();
-  if (tray) {
-    tray.destroy();
-    tray = null;
-  }
-});
-
 /* ------------------------------------------------------------------ *
- * IPC
+ * IPC: library
  * ------------------------------------------------------------------ */
 ipcMain.handle('dialog:pickFolder', async () => {
   const res = await dialog.showOpenDialog(mainWindow, {
@@ -602,107 +550,111 @@ ipcMain.handle('dialog:pickFolder', async () => {
     properties: ['openDirectory']
   });
   if (res.canceled || !res.filePaths.length) return null;
-  return res.filePaths[0];
+  const picked = res.filePaths[0];
+  approvedRoots.add(pathKey(picked));
+  return picked;
 });
 
-/**
- * Pindai satu folder lalu simpan sebagai satu sumber playlist.
- * Folder lain yang sudah ada TIDAK ditimpa.
- */
-async function scanIntoSource(root, name) {
-  const existing = sources.find((s) => s.id === sourceIdFor(root));
-  const cached = existing && existing.tracks
-    ? Object.fromEntries(existing.tracks.map((t) => [t.path, t]))
-    : {};
-
-  const { tracks } = await scanLibrary(
-    root,
-    (p) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('library:progress', p);
-      }
-    },
-    cached
-  );
-
-  const applied = addOrUpdateSource(sources, { path: root, name });
-  sources = applied.sources;
-  const target = sources.find((s) => s.id === applied.source.id);
-  if (target) target.tracks = tracks;
-
-  await saveCache(sources);
-  watchFolder(root);
-  return applied.source;
-}
-
-function publicSources() {
-  return sources.map((s) => {
-    const stats = sourceStats(s);
-    return {
-      id: s.id,
-      name: s.name,
-      path: s.path,
-      addedAt: s.addedAt,
-      count: stats.count,
-      totalSeconds: stats.totalSeconds
-    };
-  });
-}
-
-/** Playlist manual dengan jumlah lagu yang benar-benar masih ada di disk. */
-function publicPlaylists() {
-  const byPath = new Map();
-  for (const track of flattenTracks(sources)) {
-    byPath.set(String(track.path).toLowerCase(), track);
+ipcMain.handle('library:scan', async (_e, root, name) => {
+  if (typeof root !== 'string' || !root.trim()) return { ok: false, error: 'Folder kosong' };
+  if (!isApprovedRoot(root)) {
+    return { ok: false, error: 'Folder belum dipilih lewat dialog "Tambah folder"' };
   }
-  return playlists.map((p) => {
-    const ids = playlistTrackIds(p, byPath);
-    return {
-      id: p.id,
-      name: p.name,
-      kind: p.kind || 'manual',
-      createdAt: p.createdAt,
-      count: ids.length,
-      totalSeconds: ids.reduce((sum, id) => {
-        const hit = [...byPath.values()].find((t) => t.id === id);
-        return sum + (hit && Number(hit.duration) > 0 ? Number(hit.duration) : 0);
-      }, 0)
-    };
-  });
-}
-
-/* ---------------- nama playlist ---------------- */
-
-const MAX_PLAYLIST_NAME = 60;
-
-/**
- * Validasi nama di main process. Renderer sudah memvalidasi, tapi kanal IPC
- * juga harus menolak nama kosong/terlalu panjang/bentrok supaya tidak ada
- * jalur yang menyimpan nama diam-diam terpotong. Nama dipakai bersama oleh
- * playlist folder dan manual (satu sidebar), jadi bentrok dicek lintas jenis.
- */
-function checkPlaylistName(raw, ignore = {}) {
-  const name = typeof raw === 'string' ? raw.trim() : '';
-  if (!name) return { error: 'Nama tidak boleh kosong' };
-  if (name.length > MAX_PLAYLIST_NAME) {
-    return { error: `Nama maksimal ${MAX_PLAYLIST_NAME} karakter` };
+  let stat;
+  try {
+    stat = await fsp.stat(root);
+  } catch {
+    return { ok: false, error: 'Folder tidak ditemukan' };
   }
-  const key = name.toLowerCase();
-  const clash =
-    sources.some((s) => s.id !== ignore.sourceId && String(s.name).toLowerCase() === key) ||
-    playlists.some((p) => p.id !== ignore.playlistId && String(p.name).toLowerCase() === key);
-  if (clash) return { error: 'Nama sudah dipakai playlist lain' };
-  return { name };
-}
+  if (!stat.isDirectory()) return { ok: false, error: 'Path itu bukan folder' };
 
-/* ---------------- playlist manual ---------------- */
+  /* Nama eksplisit divalidasi sama seperti create/rename. Tanpa nama, nama
+   * diturunkan dari folder (boleh > 60 karakter, tidak dipotong). */
+  let wanted;
+  if (typeof name === 'string' && name.trim()) {
+    const checked = checkPlaylistName(name, { sourceId: sourceIdFor(root) });
+    if (checked.error) return { ok: false, error: checked.error };
+    wanted = checked.name;
+  }
 
+  try {
+    const source = await enqueueScan(root, wanted);
+    return {
+      ok: true,
+      root,
+      source: { id: source.id, name: source.name, path: source.path },
+      sources: publicSources(),
+      /* Jumlah lagu playlist manual ikut berubah saat isi folder berubah. */
+      playlists: publicPlaylists(),
+      tracks: publicTracks()
+    };
+  } catch (err) {
+    return { ok: false, error: (err && err.message) || 'Gagal memindai folder' };
+  }
+});
+
+/* Muat cache dari disk sekali saat renderer siap (tanpa memindai ulang).
+   `hasCache` membedakan "belum pernah pakai app ini" (boleh migrasi folder
+   lama) dari "library sudah ada tapi kosong" (playlist memang sudah dihapus). */
+ipcMain.handle('library:load', async () => {
+  const hasCache = fs.existsSync(LIBRARY_FILE);
+  if (!libraryLoaded) {
+    libraryLoaded = true;
+    const cache = await loadCache();
+    sources = cache.sources || [];
+    playlists = cache.playlists || [];
+    for (const s of sources) {
+      if (s.path) watcher.watch(s.path);
+    }
+    if (!hasCache) {
+      /* Migrasi dari versi lama yang hanya mengenal satu folder di state.json:
+       * folder itu dulu dipilih user sendiri, jadi boleh dipindai. */
+      const st = await readState();
+      if (typeof st.folder === 'string' && st.folder) approvedRoots.add(pathKey(st.folder));
+    }
+    schedulePrune(30000);
+  }
+  return {
+    ok: true,
+    hasCache,
+    sources: publicSources(),
+    playlists: publicPlaylists(),
+    tracks: publicTracks()
+  };
+});
+
+ipcMain.handle('library:removeSource', async (_e, id) => {
+  const target = sources.find((s) => s.id === id);
+  if (!target) return { ok: false, error: 'Playlist tidak ditemukan' };
+  watcher.unwatch(target.path);
+  removedAtSeq.set(id, ++opSeq);
+  approvedRoots.delete(pathKey(target.path));
+  sources = removeSourceById(sources, id);
+  await saveCache();
+  schedulePrune();
+  return { ok: true, sources: publicSources(), playlists: publicPlaylists(), tracks: publicTracks() };
+});
+
+ipcMain.handle('library:renameSource', async (_e, id, name) => {
+  if (!sources.some((s) => s.id === id)) {
+    return { ok: false, error: 'Playlist tidak ditemukan' };
+  }
+  const checked = checkPlaylistName(name, { sourceId: id });
+  if (checked.error) return { ok: false, error: checked.error };
+  sources = renameSource(sources, id, checked.name);
+  await saveCache();
+  return { ok: true, sources: publicSources(), name: checked.name };
+});
+
+/* ------------------------------------------------------------------ *
+ * IPC: playlist manual
+ * ------------------------------------------------------------------ */
 ipcMain.handle('playlist:create', async (_e, name) => {
   const checked = checkPlaylistName(name);
   if (checked.error) return { ok: false, error: checked.error };
   const created = createPlaylist(checked.name, playlists);
   playlists = [...playlists, created];
-  await saveCache(sources);
+  await saveCache();
   return { ok: true, playlists: publicPlaylists(), created: { id: created.id, name: created.name } };
 });
 
@@ -713,138 +665,86 @@ ipcMain.handle('playlist:rename', async (_e, id, name) => {
   const checked = checkPlaylistName(name, { playlistId: id });
   if (checked.error) return { ok: false, error: checked.error };
   playlists = playlists.map((p) => (p.id === id ? { ...p, name: checked.name } : p));
-  await saveCache(sources);
+  await saveCache();
   return { ok: true, playlists: publicPlaylists(), name: checked.name };
 });
 
 ipcMain.handle('playlist:delete', async (_e, id) => {
   playlists = removePlaylist(playlists, id);
-  await saveCache(sources);
+  await saveCache();
   return { ok: true, playlists: publicPlaylists() };
 });
 
 ipcMain.handle('playlist:addTracks', async (_e, id, paths) => {
   const target = playlists.find((p) => p.id === id);
   if (!target) return { ok: false, error: 'Playlist tidak ditemukan' };
-  const list = Array.isArray(paths) ? paths : [paths].filter(Boolean);
+  const roots = libraryRoots();
+  const list = (Array.isArray(paths) ? paths : [paths]).filter(
+    (p) => typeof p === 'string' && isInsideAnyRoot(p, roots)
+  );
+  if (!list.length) return { ok: false, error: 'Lagu tidak ada di library' };
   playlists = playlists.map((p) => (p.id === id ? addTracksToPlaylist(p, list) : p));
-  await saveCache(sources);
+  await saveCache();
   return { ok: true, playlists: publicPlaylists() };
 });
 
-/** Isi playlist manual sebagai daftar track lengkap (untuk renderer). */
+/** Isi playlist manual sebagai daftar track lengkap, URUT sesuai playlist. */
 ipcMain.handle('playlist:tracks', async (_e, id) => {
   const target = playlists.find((p) => p.id === id);
   if (!target) return { ok: false, error: 'Playlist tidak ditemukan', tracks: [] };
-  const byPath = new Map();
-  for (const track of flattenTracks(sources)) {
-    byPath.set(String(track.path).toLowerCase(), track);
-  }
-  const ids = playlistTrackIds(target, byPath);
-  const wanted = new Set(ids);
-  return { ok: true, tracks: flattenTracks(sources).filter((t) => wanted.has(t.id)) };
+  const { byPath, byId } = trackIndex();
+  const ordered = playlistTrackIds(target, byPath)
+    .map((trackId) => byId.get(trackId))
+    .filter(Boolean);
+  return { ok: true, tracks: publicTracks(ordered) };
 });
 
-ipcMain.handle('library:scan', async (_e, root, name) => {
-  if (scanInFlight) return { ok: false, error: 'Scan sedang berjalan' };
-  if (!root) return { ok: false, error: 'Folder kosong' };
-  scanInFlight = true;
-  try {
-    const source = await scanIntoSource(root, name);
-    return {
-      ok: true,
-      root,
-      source: { id: source.id, name: source.name, path: source.path },
-      sources: publicSources(),
-      tracks: flattenTracks(sources)
-    };
-  } catch (err) {
-    return { ok: false, error: err.message };
-  } finally {
-    scanInFlight = false;
-  }
-});
-
-/* Muat cache dari disk sekali saat renderer siap (tanpa memindai ulang).
-   `hasCache` membedakan "belum pernah pakai app ini" (boleh migrasi folder
-   lama) dari "library sudah ada tapi kosong" (playlist memang sudah dihapus). */
-ipcMain.handle('library:load', async () => {
-  const hasCache = fs.existsSync(LIBRARY_FILE);
-  if (!sources.length) {
-    const cache = await loadCache();
-    sources = cache.sources || [];
-    playlists = cache.playlists || [];
-    for (const s of sources) {
-      if (s.path) watchFolder(s.path);
-    }
-  }
-  return {
-    ok: true,
-    hasCache,
-    sources: publicSources(),
-    playlists: publicPlaylists(),
-    tracks: flattenTracks(sources)
-  };
-});
-
-ipcMain.handle('library:removeSource', async (_e, id) => {
-  const target = sources.find((s) => s.id === id);
-  if (!target) return { ok: false, error: 'Playlist tidak ditemukan' };
-  unwatch(target.path);
-  sources = removeSourceById(sources, id);
-  await saveCache(sources);
-  return { ok: true, sources: publicSources(), tracks: flattenTracks(sources) };
-});
-
-ipcMain.handle('library:renameSource', async (_e, id, name) => {
-  if (!sources.some((s) => s.id === id)) {
-    return { ok: false, error: 'Playlist tidak ditemukan' };
-  }
-  const checked = checkPlaylistName(name, { sourceId: id });
-  if (checked.error) return { ok: false, error: checked.error };
-  sources = renameSource(sources, id, checked.name);
-  await saveCache(sources);
-  return { ok: true, sources: publicSources(), name: checked.name };
-});
-
+/* ------------------------------------------------------------------ *
+ * IPC: state, media, lain-lain
+ * ------------------------------------------------------------------ */
 ipcMain.handle('state:read', async () => readState());
-/* Penggabungan dilakukan di main supaya baca-tulis tidak bisa disela
-   penulis lain (mis. patchState untuk statistik). */
-ipcMain.handle('state:write', async (_e, state) => {
-  const current = await readState();
-  return writeState(mergeState(current, state));
-});
-/* Gabung sebagian state tanpa menghapus field lain (dipakai sleep timer). */
-ipcMain.handle('state:patch', async (_e, patch) => {
-  if (!patch || typeof patch !== 'object') return false;
-  const current = await readState();
-  const next = { ...current, ...patch };
-  return writeState(next);
-});
+/* Keduanya menambal (bukan menimpa) dan diantrekan di store yang sama, jadi
+   penulis lain (mis. sleep timer) tidak bisa kehilangan perubahannya. */
+ipcMain.handle('state:write', async (_e, patch) => updateState(patch));
+ipcMain.handle('state:patch', async (_e, patch) => updateState(patch));
 
 ipcMain.handle('media:url', async (_e, filePath) => {
-  if (!filePath) return null;
-  return `lm://media/?p=${encodePath(filePath)}`;
+  if (typeof filePath !== 'string' || !filePath) return null;
+  return mediaUrlFor(filePath);
 });
 
 ipcMain.handle('shell:showItem', async (_e, filePath) => {
-  if (filePath) shell.showItemInFolder(filePath);
+  if (typeof filePath === 'string' && isInsideAnyRoot(filePath, libraryRoots())) {
+    shell.showItemInFolder(filePath);
+    return true;
+  }
+  return false;
 });
 
 /**
  * Lirik untuk satu lagu: cari .lrc di samping file, baca, kembalikan teks mentah.
  * Renderer yang mem-parsing (src/lrc.mjs) supaya logikanya bisa diuji tanpa Electron.
+ * Hanya untuk lagu di dalam folder library.
  */
 ipcMain.handle('lyrics:for', async (_e, audioPath) => {
-  if (!audioPath) return { ok: false, error: 'Path kosong', text: '', file: '' };
+  if (typeof audioPath !== 'string' || !audioPath) {
+    return { ok: false, error: 'Path kosong', text: '', file: '' };
+  }
+  const roots = libraryRoots();
+  if (!isInsideAnyRoot(audioPath, roots)) {
+    return { ok: false, error: 'Lagu tidak ada di library', text: '', file: '' };
+  }
   for (const candidate of lrcCandidates(audioPath)) {
+    if (!isInsideAnyRoot(candidate, roots)) continue;
     try {
       const buf = await fsp.readFile(candidate);
       /* BOM UTF-8 dibuang; selain itu biarkan apa adanya (UTF-8 adalah mayoritas). */
       let text = buf.toString('utf8');
       if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
       return { ok: true, text, file: candidate };
-    } catch { /* lanjut ke kandidat berikutnya */ }
+    } catch {
+      /* lanjut ke kandidat berikutnya */
+    }
   }
   return { ok: false, error: 'Lirik tidak ditemukan', text: '', file: '' };
 });
@@ -853,22 +753,61 @@ ipcMain.handle('lyrics:for', async (_e, audioPath) => {
  * berkas state/library yang seharusnya ditulis aplikasi. */
 ipcMain.handle('app:info', async () => ({
   version: app.getVersion(),
-  userData: app.getPath('userData')
+  userData: USER_DATA
 }));
+
+/* ------------------------------------------------------------------ *
+ * Keluar dengan aman: tunggu renderer menyimpan perubahan yang tertunda
+ * (persist di-debounce) dan semua penulisan berkas selesai.
+ * ------------------------------------------------------------------ */
+function requestRendererFlush(timeoutMs = 800) {
+  if (!mainWindow || mainWindow.isDestroyed()) return Promise.resolve();
+  return new Promise((resolve) => {
+    let timer = null;
+    const done = () => {
+      clearTimeout(timer);
+      ipcMain.removeListener('app:flushed', done);
+      resolve();
+    };
+    timer = setTimeout(done, timeoutMs);
+    ipcMain.on('app:flushed', done);
+    mainWindow.webContents.send('app:flush');
+  });
+}
+
+async function prepareQuit() {
+  await requestRendererFlush();
+  await Promise.race([
+    Promise.all([stateStore.idle(), libraryStore.idle()]),
+    new Promise((resolve) => setTimeout(resolve, 3000))
+  ]);
+}
+
+app.on('before-quit', (event) => {
+  appIsQuitting = true;
+  if (!quitPrepared) {
+    event.preventDefault();
+    prepareQuit().finally(() => {
+      quitPrepared = true;
+      app.quit();
+    });
+    return;
+  }
+  watcher.unwatch();
+  if (pruneTimer) clearTimeout(pruneTimer);
+  if (tray) {
+    tray.destroy();
+    tray = null;
+  }
+});
 
 /* ------------------------------------------------------------------ *
  * Boot
  * ------------------------------------------------------------------ */
 /* Jangan biarkan kegagalan tak tertangani mematikan aplikasi tanpa jejak:
  * dicatat ke userData/error.log supaya bisa didiagnosis setelah kejadian. */
-function logFatal(kind, err) {
-  try {
-    const line = `[${new Date().toISOString()}] ${kind}: ${(err && err.stack) || err}\n`;
-    fs.appendFileSync(path.join(app.getPath('userData'), 'error.log'), line, 'utf8');
-  } catch { /* tidak bisa menulis log pun tidak boleh melempar */ }
-}
-process.on('uncaughtException', (err) => logFatal('uncaughtException', err));
-process.on('unhandledRejection', (err) => logFatal('unhandledRejection', err));
+process.on('uncaughtException', (err) => logError(`uncaughtException: ${(err && err.stack) || err}`));
+process.on('unhandledRejection', (err) => logError(`unhandledRejection: ${(err && err.stack) || err}`));
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -883,6 +822,7 @@ if (!gotLock) {
        thumbnail toolbar (setThumbarButtons) bekerja. */
     if (process.platform === 'win32') app.setAppUserModelId(AUMID);
     Menu.setApplicationMenu(null);
+    protocol.handle(APP_SCHEME, handleApp);
     protocol.handle('lm', handleMedia);
 
     createWindow();
@@ -893,7 +833,6 @@ if (!gotLock) {
   });
 
   app.on('window-all-closed', () => {
-    unwatch();
     if (process.platform !== 'darwin') app.quit();
   });
 }
