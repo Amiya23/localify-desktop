@@ -47,6 +47,8 @@ function jalankan(mode, userData, port, { allowAnyRoot = true } = {}) {
       `--remote-debugging-port=${port}`,
       `--user-data-dir=${userData}`,
       ...(allowAnyRoot ? ['--allow-any-scan-root'] : []),
+      /* Jangan pernah menghubungi server rilis dari suite (juga build terpaket). */
+      '--disable-updates',
       ...args
     ],
     { cwd: REPO, stdio: ['ignore', 'pipe', 'pipe'] }

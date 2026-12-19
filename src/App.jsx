@@ -161,6 +161,20 @@ export default function App() {
 
   useEffect(() => window.api.onWindowState((s) => setMaximized(!!s.maximized)), []);
 
+  /* Pembaruan sudah diunduh: tawarkan pasang sekarang (kalau tidak, terpasang
+   * sendiri saat aplikasi ditutup). Juga dicek sekali saat renderer dimuat. */
+  useEffect(() => {
+    const offer = (info) => {
+      if (!info || !info.version) return;
+      showToast(`Localify ${info.version} siap · terpasang saat aplikasi ditutup`, {
+        label: 'Pasang sekarang',
+        onClick: () => window.api.installUpdate()
+      });
+    };
+    window.api.pendingUpdate().then(offer, () => {});
+    return window.api.onUpdateReady(offer);
+  }, [showToast]);
+
   /* ---------------- library ---------------- */
   const applyLibrary = useCallback(
     (res, notify, added) => {

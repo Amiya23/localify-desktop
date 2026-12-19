@@ -80,6 +80,20 @@ Sertifikat self-signed **tidak** dipercaya publik: Windows tetap menampilkan
 integritas berkas dan penerbit yang konsisten antar-build. Folder `signing/`
 diabaikan git.
 
+## Rilis
+
+1. Catat perubahan di `CHANGELOG.md`, lalu naikkan versi:
+   `npm version 1.2.0 --no-git-tag-version`.
+2. Commit, buat tag yang sama (`git tag v1.2.0`), lalu push tag-nya.
+3. Workflow `release.yml` menjalankan lint, unit test, dan e2e, lalu membangun
+   installer + portable dan menerbitkannya ke GitHub Releases. Tag yang tidak
+   cocok dengan `package.json` ditolak.
+
+Aplikasi yang dipasang lewat installer mengecek rilis baru 15 detik setelah
+dibuka lalu tiap 6 jam, mengunduhnya di latar, dan memasangnya saat aplikasi
+ditutup (atau langsung lewat "Pasang sekarang"). Versi portable, build
+pengembangan, dan suite e2e (`--disable-updates`) tidak pernah mengecek.
+
 ## Catatan teknis
 
 - Runtime Electron 45.5.0 (Windows 10 ke atas). Renderer berjalan di sandbox

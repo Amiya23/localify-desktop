@@ -19,6 +19,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # Dependensi yang ikut ke installer harus bebas advisory.
+      - run: npm audit --omit=dev --audit-level=moderate
       - run: npm run lint
       - run: npm test
       - run: npm run build:renderer

@@ -46,6 +46,7 @@ const { scanFolder, pruneCovers, trackIdFor } = require('./scanner');
 const { createFolderWatcher } = require('./watcher');
 const { createJsonStore } = require('./jsonStore');
 const { APP_SCHEME, APP_URL, createAppHandler } = require('./appProtocol');
+const { updatesEnabled, createUpdater } = require('./updater');
 
 /* ------------------------------------------------------------------ *
  * Lokasi & konfigurasi
@@ -76,6 +77,9 @@ const THUMBAR_DIR = path.join(__dirname, '..', 'build', 'thumbar');
  * Switch ini hanya bisa diberikan oleh yang menjalankan proses (bukan
  * renderer), jadi tidak membuka jalur baru bagi halaman yang disusupi. */
 const ALLOW_ANY_SCAN_ROOT = app.commandLine.hasSwitch('allow-any-scan-root');
+/* Cek pembaruan dimatikan untuk suite e2e (juga yang memakai build terpaket). */
+const UPDATE_CHECK_DELAY = 15 * 1000;
+const UPDATE_CHECK_EVERY = 6 * 60 * 60 * 1000;
 
 const MAX_PLAYLIST_NAME = 60;
 
@@ -588,6 +592,7 @@ function createWindow() {
     /* Toolbar baru bisa dipasang setelah window punya tombol taskbar. */
     applyThumbar();
     createTray();
+    startUpdateChecks();
   });
 
   /* Setelah hide (tutup ke tray) Electron membuang status toolbar; pasang lagi
@@ -1018,6 +1023,41 @@ app.on('before-quit', (event) => {
     tray.destroy();
     tray = null;
   }
+});
+
+/* ------------------------------------------------------------------ *
+ * Pembaruan otomatis
+ * ------------------------------------------------------------------ */
+let updater = null;
+let updateTimer = null;
+
+function startUpdateChecks() {
+  if (updater) return;
+  updater = createUpdater({
+    enabled: updatesEnabled({
+      isPackaged: app.isPackaged,
+      /* electron-builder portable mengisi variabel ini. */
+      portable: !!process.env.PORTABLE_EXECUTABLE_DIR,
+      disabled: app.commandLine.hasSwitch('disable-updates')
+    }),
+    log: logError,
+    onReady: (info) => sendToRenderer('update:ready', info)
+  });
+  if (!updater.enabled) return;
+  setTimeout(() => updater.check(), UPDATE_CHECK_DELAY);
+  updateTimer = setInterval(() => updater.check(), UPDATE_CHECK_EVERY);
+}
+
+ipcMain.handle('update:pending', async () => (updater && updater.enabled && updater.pending()) || null);
+
+/* "Pasang sekarang": simpan state dulu (seperti keluar biasa), baru jalankan installer. */
+ipcMain.handle('update:install', async () => {
+  if (!updater || !updater.enabled || !updater.pending()) return false;
+  appIsQuitting = true;
+  await prepareQuit();
+  quitPrepared = true;
+  if (updateTimer) clearInterval(updateTimer);
+  return updater.install();
 });
 
 /* ------------------------------------------------------------------ *
