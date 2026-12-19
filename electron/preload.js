@@ -6,12 +6,16 @@ contextBridge.exposeInMainWorld('api', {
   loadLibrary: () => ipcRenderer.invoke('library:load'),
   removeSource: (id) => ipcRenderer.invoke('library:removeSource', id),
   renameSource: (id, name) => ipcRenderer.invoke('library:renameSource', id, name),
+  relocateSource: (id, newRoot) => ipcRenderer.invoke('library:relocateSource', id, newRoot),
 
   /* playlist manual (pilihan lagu lintas folder) */
   createPlaylist: (name) => ipcRenderer.invoke('playlist:create', name),
   renamePlaylist: (id, name) => ipcRenderer.invoke('playlist:rename', id, name),
   deletePlaylist: (id) => ipcRenderer.invoke('playlist:delete', id),
   addToPlaylist: (id, paths) => ipcRenderer.invoke('playlist:addTracks', id, paths),
+  removeFromPlaylist: (id, paths) => ipcRenderer.invoke('playlist:removeTracks', id, paths),
+  movePlaylistTrack: (id, fromPath, targetPath, placement) =>
+    ipcRenderer.invoke('playlist:moveTrack', id, fromPath, targetPath, placement),
   playlistTracks: (id) => ipcRenderer.invoke('playlist:tracks', id),
   lyricsFor: (path) => ipcRenderer.invoke('lyrics:for', path),
   onScanProgress: (cb) => {

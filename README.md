@@ -43,6 +43,7 @@ folder yang dipilih lewat dialog "Tambah folder" atau yang sudah terdaftar.
 | `edge` | komposisi IME dan nama di atas 60 karakter |
 | `playback` | pindai → putar → `<audio>` benar-benar berjalan |
 | `stabil` | `app://`, urutan & persistensi playlist manual, penulisan state bersamaan, Range suffix, batas IPC, pemulihan `library.json` rusak, scan tanpa dialog ditolak |
+| `sesi` | hapus & geser lagu di playlist manual, posisi & antrian setelah restart, favorit/playlist ikut saat file di-rename atau folder dipindah |
 | `library` | opsional (`--music`): pindai folder asli, cek cover |
 | `smtc` | opsional (`--suite smtc`): overlay media Windows — posisi, durasi, artwork |
 

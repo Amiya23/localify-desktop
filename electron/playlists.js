@@ -53,6 +53,53 @@ function playlistTrackIds(playlist, byPath) {
   return out;
 }
 
+const pathKeyOf = (p) => String(p || '').toLowerCase();
+
+/** Keluarkan lagu dari playlist (path dibandingkan tanpa membedakan huruf). */
+function removeTracksFromPlaylist(playlist, paths) {
+  const drop = new Set((Array.isArray(paths) ? paths : [paths]).map(pathKeyOf).filter(Boolean));
+  const current = Array.isArray(playlist && playlist.paths) ? playlist.paths : [];
+  return { ...playlist, paths: current.filter((p) => !drop.has(pathKeyOf(p))) };
+}
+
+/**
+ * Geser satu lagu ke sebelum/sesudah lagu lain. Posisinya relatif terhadap
+ * path, bukan indeks, karena playlist bisa berisi path yang filenya sudah
+ * hilang (tidak tampil di UI) — indeks yang dilihat renderer tidak sama
+ * dengan indeks di `paths`.
+ */
+function movePlaylistTrack(playlist, fromPath, targetPath, placement = 'before') {
+  const current = Array.isArray(playlist && playlist.paths) ? playlist.paths : [];
+  const fromKey = pathKeyOf(fromPath);
+  const targetKey = pathKeyOf(targetPath);
+  const from = current.findIndex((p) => pathKeyOf(p) === fromKey);
+  if (from === -1 || !targetKey || fromKey === targetKey) return playlist;
+  const rest = current.filter((_, i) => i !== from);
+  const t = rest.findIndex((p) => pathKeyOf(p) === targetKey);
+  if (t === -1) return playlist;
+  const at = placement === 'after' ? t + 1 : t;
+  return { ...playlist, paths: [...rest.slice(0, at), current[from], ...rest.slice(at)] };
+}
+
+/** Ganti path lama dengan path baru (lagu dipindah/di-rename). */
+function remapPlaylistPaths(playlist, pathMap) {
+  const current = Array.isArray(playlist && playlist.paths) ? playlist.paths : [];
+  if (!pathMap || !pathMap.size) return playlist;
+  let changed = false;
+  const seen = new Set();
+  const next = [];
+  for (const p of current) {
+    const mapped = pathMap.get(pathKeyOf(p));
+    if (mapped) changed = true;
+    const value = mapped || p;
+    const key = pathKeyOf(value);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    next.push(value);
+  }
+  return changed ? { ...playlist, paths: next } : playlist;
+}
+
 function removePlaylist(list, id) {
   return (Array.isArray(list) ? list : []).filter((p) => p.id !== id);
 }
@@ -60,6 +107,9 @@ function removePlaylist(list, id) {
 module.exports = {
   createPlaylist,
   addTracksToPlaylist,
+  removeTracksFromPlaylist,
+  movePlaylistTrack,
+  remapPlaylistPaths,
   playlistTrackIds,
   removePlaylist
 };

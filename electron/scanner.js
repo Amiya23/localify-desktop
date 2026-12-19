@@ -215,6 +215,7 @@ async function pruneCovers(coverDir, referencedCoverPaths) {
 }
 
 module.exports = {
+  trackIdFor,
   walk,
   cleanTitle,
   parseFromFilename,

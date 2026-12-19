@@ -19,6 +19,7 @@ const SUITES = {
   edge: () => require('./suites/edge.cjs'),
   playback: () => require('./suites/playback.cjs'),
   stabil: () => require('./suites/stabil.cjs'),
+  sesi: () => require('./suites/sesi.cjs'),
   library: () => require('./suites/library.cjs'),
   smtc: () => require('./suites/smtc.cjs')
 };
@@ -53,7 +54,7 @@ function siapkanFolderMusik(root, namaFolder, berkas) {
 
 async function main() {
   const opsi = bacaArgumen(process.argv.slice(2));
-  const daftar = opsi.suite || ['phase1', 'fase25', 'edge', 'playback', 'stabil', 'library'];
+  const daftar = opsi.suite || ['phase1', 'fase25', 'edge', 'playback', 'stabil', 'sesi', 'library'];
 
   const root = path.join(os.tmpdir(), 'opencode', `localify-smoke-e2e-${Date.now()}`);
   fs.mkdirSync(root, { recursive: true });

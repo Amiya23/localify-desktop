@@ -139,3 +139,56 @@ test('unshuffledQueue mempertahankan lagu tambahan di akhir', () => {
 test('unshuffledQueue tanpa base memakai antrian apa adanya', () => {
   assert.deepEqual(unshuffledQueue([], ['b', 'a']), ['b', 'a']);
 });
+
+/* ---------------- edit playlist & pemulihan sesi ---------------- */
+import { moveIdRelative, remapIdList, restoreQueue, resumePosition } from '../src/queueOrder.mjs';
+
+test('moveIdRelative: sebelum / sesudah target', () => {
+  assert.deepEqual(moveIdRelative(['a', 'b', 'c', 'd'], 'd', 'b', 'before'), ['a', 'd', 'b', 'c']);
+  assert.deepEqual(moveIdRelative(['a', 'b', 'c', 'd'], 'a', 'c', 'after'), ['b', 'c', 'a', 'd']);
+  assert.deepEqual(moveIdRelative(['a', 'b'], 'a', 'x'), ['a', 'b']);
+  assert.deepEqual(moveIdRelative(['a', 'b'], 'a', 'a'), ['a', 'b']);
+});
+
+test('remapIdList: referensi sama kalau tidak ada yang berubah', () => {
+  const ids = ['a', 'b'];
+  assert.equal(remapIdList(ids, { z: 'Z' }), ids);
+  assert.deepEqual(remapIdList(ids, { a: 'b' }), ['b']);
+});
+
+test('restoreQueue: antrian tersimpan dipakai, id yang hilang dibuang', () => {
+  const known = new Set(['a', 'b', 'c', 'd']);
+  const r = restoreQueue({ saved: ['c', 'x', 'a'], currentId: 'a', known, shuffle: false, fallback: ['a', 'b', 'c', 'd'] });
+  assert.deepEqual(r, { queue: ['c', 'a'], base: ['c', 'a'], restored: true });
+});
+
+test('restoreQueue: mode acak memulihkan urutan asli terpisah', () => {
+  const known = new Set(['a', 'b', 'c']);
+  const r = restoreQueue({
+    saved: ['b', 'c', 'a'],
+    savedBase: ['a', 'b', 'c'],
+    currentId: 'b',
+    known,
+    shuffle: true,
+    fallback: []
+  });
+  assert.deepEqual(r.queue, ['b', 'c', 'a']);
+  assert.deepEqual(r.base, ['a', 'b', 'c']);
+});
+
+test('restoreQueue: tanpa antrian yang cocok jatuh ke semua lagu', () => {
+  const known = new Set(['a', 'b']);
+  const none = restoreQueue({ saved: null, currentId: 'b', known, shuffle: false, fallback: ['a', 'b'] });
+  assert.deepEqual(none, { queue: ['a', 'b'], base: ['a', 'b'], restored: false });
+  const missingCurrent = restoreQueue({ saved: ['a'], currentId: 'b', known, shuffle: true, fallback: ['a', 'b'], random: () => 0 });
+  assert.equal(missingCurrent.restored, false);
+  assert.equal(missingCurrent.queue[0], 'b');
+});
+
+test('resumePosition: mulai dari awal kalau tidak valid atau hampir selesai', () => {
+  assert.equal(resumePosition(42.5, 200), 42.5);
+  assert.equal(resumePosition(0.4, 200), 0);
+  assert.equal(resumePosition(199, 200), 0);
+  assert.equal(resumePosition('x', 200), 0);
+  assert.equal(resumePosition(30, 0), 30);
+});

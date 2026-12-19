@@ -86,3 +86,70 @@ export function queueAfterPlayNext(ids, currentId, trackId) {
   rest.splice(insertAt, 0, trackId);
   return rest;
 }
+
+/**
+ * Pindahkan `fromId` ke sebelum/sesudah `targetId` (geser lagu di playlist
+ * manual lewat tarik-lepas atau menu konteks).
+ */
+export function moveIdRelative(ids, fromId, targetId, placement = 'before') {
+  const list = Array.isArray(ids) ? [...ids] : [];
+  const from = list.indexOf(fromId);
+  if (from === -1 || fromId === targetId) return list;
+  list.splice(from, 1);
+  const t = list.indexOf(targetId);
+  if (t === -1) return Array.isArray(ids) ? [...ids] : [];
+  list.splice(placement === 'after' ? t + 1 : t, 0, fromId);
+  return list;
+}
+
+/**
+ * Ganti id lama dengan id baru (lagu di-rename / foldernya dipindah) dan
+ * buang duplikat yang muncul karenanya.
+ */
+export function remapIdList(ids, idMap) {
+  if (!Array.isArray(ids) || !idMap) return ids;
+  const seen = new Set();
+  const out = [];
+  let changed = false;
+  for (const id of ids) {
+    const next = Object.prototype.hasOwnProperty.call(idMap, id) ? idMap[id] : id;
+    if (next !== id) changed = true;
+    if (seen.has(next)) {
+      changed = true;
+      continue;
+    }
+    seen.add(next);
+    out.push(next);
+  }
+  return changed ? out : ids;
+}
+
+/**
+ * Antrian sesi sebelumnya. Id yang lagunya sudah tidak ada dibuang. Kalau
+ * antrian tersimpan tidak bisa dipakai (kosong, atau tidak berisi lagu
+ * terakhir), jatuh ke `fallback` (semua lagu) seperti sebelumnya.
+ *
+ * @param {{ saved?: string[], savedBase?: string[]|null, currentId: string,
+ *           known: { has(id: string): boolean }, shuffle: boolean,
+ *           fallback: string[], random?: () => number }} opts
+ * @returns {{ queue: string[], base: string[], restored: boolean }}
+ */
+export function restoreQueue({ saved, savedBase, currentId, known, shuffle, fallback, random }) {
+  const keep = (list) => (Array.isArray(list) ? list.filter((id) => typeof id === 'string' && known.has(id)) : []);
+  const queue = [...new Set(keep(saved))];
+  if (queue.length && queue.includes(currentId)) {
+    const base = shuffle ? [...new Set(keep(savedBase))] : queue;
+    return { queue, base: base.length ? base : queue, restored: true };
+  }
+  const ids = Array.isArray(fallback) ? fallback : [];
+  return { queue: shuffle ? shuffleIds(ids, currentId, random) : ids, base: ids, restored: false };
+}
+
+/** Posisi awal yang aman: tidak negatif, dan mulai dari awal kalau lagu sudah hampir/selesai. */
+export function resumePosition(position, duration) {
+  const p = Number(position);
+  if (!Number.isFinite(p) || p < 1) return 0;
+  const d = Number(duration);
+  if (Number.isFinite(d) && d > 0 && p >= d - 2) return 0;
+  return p;
+}

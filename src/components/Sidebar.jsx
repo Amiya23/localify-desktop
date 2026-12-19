@@ -51,6 +51,7 @@ export function Sidebar({
   onOpenSource,
   onRenameSource,
   onRemoveSource,
+  onRelocateSource,
   onAddFolder,
   onOpenPlaylist,
   onRenamePlaylist,
@@ -128,9 +129,22 @@ export function Sidebar({
                 </div>
                 <div className="side-meta">
                   <div className="side-title">{s.name}</div>
-                  <Stats count={s.count} totalSeconds={s.totalSeconds} />
+                  {s.missing ? (
+                    <div className="side-sub side-missing">Folder tidak ditemukan</div>
+                  ) : (
+                    <Stats count={s.count} totalSeconds={s.totalSeconds} />
+                  )}
                 </div>
               </button>
+              {s.missing && (
+                <button
+                  className="side-del side-relocate"
+                  title={`Cari lokasi baru folder "${s.name}"`}
+                  onClick={() => onRelocateSource(s)}
+                >
+                  <IconFolder size={14} />
+                </button>
+              )}
               <RowActions
                 kind="source"
                 name={s.name}
